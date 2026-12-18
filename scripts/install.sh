@@ -231,17 +231,29 @@ WantedBy=multi-user.target
 EOF
 chmod 644 "$SERVICE_FILE"
 
+START_TS="$(date '+%Y-%m-%d %H:%M:%S')"
 systemctl daemon-reload
 systemctl enable powergamesdns
 systemctl restart powergamesdns
 
-# Wait for active + extract hidden admin URL
-for _ in $(seq 1 25); do
-  if systemctl is-active --quiet powergamesdns; then break; fi
+echo "Waiting for PowerGamesDNS startup & TLS/ACME initialization..."
+ADMIN_URL=""
+for _ in $(seq 1 90); do
+  ADMIN_URL="$(journalctl -u powergamesdns --since "$START_TS" --no-pager 2>/dev/null | grep -oE 'https?://[^ ]+/[0-9a-f]{16}/login' | tail -n 1 || true)"
+  if [[ -n "$ADMIN_URL" ]]; then
+    break
+  fi
+  if ! systemctl is-active --quiet powergamesdns; then
+    sleep 1
+    if ! systemctl is-active --quiet powergamesdns; then
+      echo "" >&2
+      echo "Error: powergamesdns exited during startup. Recent logs:" >&2
+      journalctl -u powergamesdns --since "$START_TS" --no-pager -n 30 >&2 || true
+      exit 1
+    fi
+  fi
   sleep 1
 done
-
-ADMIN_URL="$(journalctl -u powergamesdns -n 40 --no-pager 2>/dev/null | grep -oE 'https?://[^ ]+/[0-9a-f]{16}/login' | tail -n 1 || true)"
 
 echo ""
 echo "========================================================"
