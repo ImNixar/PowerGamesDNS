@@ -40,3 +40,31 @@ func TestMatcherPrecedenceAndDownloadsVeto(t *testing.T) {
 		t.Fatalf("expected custom record 192.168.1.50, got %q (%v)", ip, ok)
 	}
 }
+
+func TestPresetDomainsAndEvaluateDetailed(t *testing.T) {
+	m := NewMatcher()
+	name, doms, act, ok := PresetDomains("enable_riot")
+	if !ok || name != "Riot Games & Valorant" || act != "PROXY" || len(doms) < 4 {
+		t.Fatalf("unexpected PresetDomains: name=%q act=%q ok=%v len=%d", name, act, ok, len(doms))
+	}
+	if _, _, _, bad := PresetDomains("nonexistent_key"); bad {
+		t.Fatal("expected unknown preset key to return ok=false")
+	}
+
+	ev := m.EvaluateDetailed("https://auth.riotgames.com/login", nil, nil)
+	if ev.Domain != "auth.riotgames.com" || ev.Action != "PROXY" || ev.MatchedRule != "Riot Games & Valorant" || ev.MatchedPattern != "*.riotgames.com" {
+		t.Fatalf("unexpected EvaluateDetailed result: %+v", ev)
+	}
+
+	// Disable AdBlock (off by default) and verify MatchingPresets still reveals the match.
+	adEv := m.EvaluateDetailed("ads.doubleclick.net", nil, nil)
+	if adEv.Action != "DIRECT" || len(adEv.MatchingPresets) == 0 || adEv.MatchingPresets[0].Enabled {
+		t.Fatalf("expected DIRECT + disabled MatchingPreset for doubleclick, got %+v", adEv)
+	}
+
+	// Client custom record takes top precedence.
+	recEv := m.EvaluateDetailed("playvalorant.com", nil, map[string]string{"playvalorant.com": "10.9.8.7"})
+	if recEv.Action != "CUSTOM_RECORD" || recEv.CustomRecordIP != "10.9.8.7" {
+		t.Fatalf("expected CUSTOM_RECORD override, got %+v", recEv)
+	}
+}

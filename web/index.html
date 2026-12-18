@@ -149,8 +149,26 @@
         </div>
       </div>
       <div class="card">
+        <div class="row-between" style="margin-bottom:10px">
+          <h3 style="margin:0" data-i18n="title_policy_tester">Live Smart Policy &amp; Domain Tester</h3>
+          <span class="stat-sub">Check which preset/rule matches any domain and test DNS + :443 reachability</span>
+        </div>
+        <div class="row">
+          <input id="pol-test-domain" placeholder="Enter domain or URL (e.g. auth.riotgames.com, openai.com, doubleclick.net)" style="flex:1;min-width:240px">
+          <select id="pol-test-client" style="max-width:230px">
+            <option value="">Global Server Rules</option>
+          </select>
+          <label class="row" style="font-size:.82rem;color:var(--text);display:flex">
+            <input type="checkbox" id="pol-test-probe" checked>
+            <span>Live DNS &amp; :443 Probe</span>
+          </label>
+          <button class="btn btn-primary" id="pol-test-btn" data-i18n="btn_test_domain">Test Domain</button>
+        </div>
+        <div class="test-box" id="pol-test-result"></div>
+      </div>
+      <div class="card">
         <div class="row-between" style="margin-bottom:12px">
-          <input id="policy-search" placeholder="Filter presets (e.g. Valorant, Steam, AI)..." style="max-width:320px">
+          <input id="policy-search" placeholder="Filter presets or domains inside (e.g. Valorant, riotgames.com, AI)..." style="max-width:360px">
           <div class="row" id="policy-cats"></div>
         </div>
         <div class="policy-grid" id="policy-grid"></div>
@@ -506,6 +524,32 @@
         <button class="btn btn-danger" id="submit-rk-modal">Rotate API Key</button>
       </div>
     </div>
+  </div>
+</div>
+
+<!-- POLICY INSPECTOR MODAL -->
+<div class="modal-backdrop" id="policy-inspect-modal">
+  <div class="modal" style="max-width:660px">
+    <div class="row-between">
+      <div>
+        <h3 id="pi-title" style="margin:0">Preset Inspector</h3>
+        <div id="pi-desc" class="stat-sub"></div>
+      </div>
+      <button class="btn btn-sm" id="close-pi-modal">✕</button>
+    </div>
+    <div class="row-between" style="margin-top:12px">
+      <div class="row" id="pi-meta"></div>
+      <div class="row">
+        <button class="btn btn-sm" id="pi-toggle-btn">Enable / Disable</button>
+        <button class="btn btn-sm btn-primary" id="pi-copy-btn">Copy All Rules</button>
+      </div>
+    </div>
+    <div class="alert alert-warn" id="pi-exclusions" style="display:none;margin-top:10px;margin-bottom:0"></div>
+    <div style="margin-top:12px">
+      <input id="pi-search" placeholder="Filter domains or wildcards inside this preset...">
+    </div>
+    <div class="test-box" id="pi-test-out"></div>
+    <div class="rules-scroll" id="pi-rules-list"></div>
   </div>
 </div>
 

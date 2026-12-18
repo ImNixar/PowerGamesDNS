@@ -84,15 +84,59 @@ var policyCatalogOrder = []PolicyMeta{
 	{Key: "enable_downloads", Name: RuleDownloads, Category: "Bandwidth Policy", Description: "Proxy multi-GB game depots (OFF by default to save VPS bandwidth)", DefaultOn: false},
 }
 
-// PolicyCatalog returns ordered policy metadata with live domain counts.
+// PolicyCatalog returns ordered policy metadata with live domain counts and preset actions.
 func PolicyCatalog() []PolicyMeta {
 	presets := GetAllPresets()
 	out := make([]PolicyMeta, len(policyCatalogOrder))
 	for i, p := range policyCatalogOrder {
 		p.DomainCount = len(presets[p.Name])
+		p.Action = PresetAction(p.Name)
 		out[i] = p
 	}
 	return out
+}
+
+// PresetAction returns the routing effect of a named preset ("PROXY", "BLOCK", or "BANDWIDTH_VETO").
+func PresetAction(name string) string {
+	if isBlockPreset(name) {
+		return "BLOCK"
+	}
+	if name == RuleDownloads {
+		return "BANDWIDTH_VETO"
+	}
+	return "PROXY"
+}
+
+// PresetDomains returns a copy of the domains/patterns belonging to a preset key or display name.
+func PresetDomains(keyOrName string) (name string, domains []string, action string, ok bool) {
+	name = keyOrName
+	if resolved, exists := PresetRuleKeys[keyOrName]; exists {
+		name = resolved
+	}
+	presets := GetAllPresets()
+	list, exists := presets[name]
+	if !exists {
+		return "", nil, "", false
+	}
+	cp := make([]string, len(list))
+	copy(cp, list)
+	return name, cp, PresetAction(name), true
+}
+
+// PresetExclusions returns built-in forced-direct or safety exceptions relevant to a preset category.
+func PresetExclusions(name string) []string {
+	switch name {
+	case "Discord & Voice":
+		return []string{"discord.media (forced direct UDP voice)", "*.discord.media (forced direct UDP voice)"}
+	case "Steam & Valve":
+		return []string{"cm.steampowered.com (binary socket stays direct)", "*.steamcontent.com (CDN veto unless Downloads ON)"}
+	case "Google & YouTube":
+		return []string{"dl.google.com / *.dl.google.com (forced direct updates)", "gvt1.com / gvt2.com (forced direct Chrome/Android updates)"}
+	case RuleDownloads:
+		return []string{"When disabled: matched bulk game patch CDNs stay DIRECT to save bandwidth."}
+	default:
+		return nil
+	}
 }
 
 // GetAllPresets returns all built-in policy preset domain lists.

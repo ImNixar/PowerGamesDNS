@@ -245,9 +245,19 @@ func TestDashboardFullWorkflow(t *testing.T) {
 		t.Fatalf("app.js failed: %d", rec.Code)
 	}
 
-	// 2. Policy toggle + custom rules preserves overrides!
+	// 2. Policy toggle + preset contents + domain tester + custom rules preserves overrides!
+	polListRec := call(http.MethodGet, "/api/policies", nil)
+	if polListRec.Code != http.StatusOK || !strings.Contains(polListRec.Body.String(), "riotgames.com") {
+		t.Fatalf("expected GET /api/policies to expose domains inside presets, got %d %s", polListRec.Code, polListRec.Body.String())
+	}
 	if rec := call(http.MethodPost, "/api/policies", []byte(`{"key":"enable_downloads","enabled":true}`)); rec.Code != http.StatusOK {
 		t.Fatalf("policy toggle failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(http.MethodPost, "/api/policies/test", []byte(`{"domain":"https://auth.riotgames.com/login","probe":false}`)); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"PROXY"`) || !strings.Contains(rec.Body.String(), `*.riotgames.com`) {
+		t.Fatalf("policy tester failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(http.MethodPost, "/api/policies/test", []byte(`{"domain":"127.0.0.1","probe":false}`)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on IP literal in policy tester, got %d", rec.Code)
 	}
 	if rec := call(http.MethodPost, "/api/config/rules", []byte(`{"custom_proxied":["custom.gg"]}`)); rec.Code != http.StatusOK {
 		t.Fatalf("save custom rules failed: %d %s", rec.Code, rec.Body.String())

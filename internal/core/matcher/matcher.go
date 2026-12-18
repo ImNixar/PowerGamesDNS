@@ -32,6 +32,7 @@ type PolicyMeta struct {
 	Name        string `json:"name"`
 	Category    string `json:"category"`
 	Description string `json:"description"`
+	Action      string `json:"action"`
 	DefaultOn   bool   `json:"default_on"`
 	DomainCount int    `json:"domain_count"`
 }
@@ -164,14 +165,17 @@ func (rs *ruleSet) lookup(d string, f policyFilter) (string, bool) {
 
 // Matcher evaluates DNS domains against presets, forced-direct protections, download vetoes, and custom overrides.
 type Matcher struct {
-	mu            sync.RWMutex
-	disabledRules map[string]bool
-	customRecords map[string]string
-	direct        *ruleSet
-	blocked       *ruleSet
-	realtime      *ruleSet
-	downloads     *ruleSet
-	proxied       *ruleSet
+	mu                sync.RWMutex
+	disabledRules     map[string]bool
+	customRecords     map[string]string
+	customProxiedList []string
+	customBlockedList []string
+	customDirectList  []string
+	direct            *ruleSet
+	blocked           *ruleSet
+	realtime          *ruleSet
+	downloads         *ruleSet
+	proxied           *ruleSet
 }
 
 // NewMatcher builds a Matcher loaded with all presets, forced-direct groups, and default-off rules.
@@ -241,6 +245,9 @@ func (m *Matcher) SetCustomRules(customProxied, customBlocked, customDirect []st
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.customProxiedList = append([]string(nil), customProxied...)
+	m.customBlockedList = append([]string(nil), customBlocked...)
+	m.customDirectList = append([]string(nil), customDirect...)
 	m.rebuild(customProxied, customBlocked, customDirect)
 	m.customRecords = make(map[string]string, len(customRecords))
 	for k, v := range customRecords {
@@ -367,6 +374,172 @@ func (m *Matcher) MatchForClient(domain string, clientPolicies []string) (Action
 		return ActionProxy, proxiedRule
 	}
 	return ActionDirect, "Direct"
+}
+
+// MatchingPreset describes a preset containing a rule matching the queried domain.
+type MatchingPreset struct {
+	Key     string `json:"key"`
+	Name    string `json:"name"`
+	Action  string `json:"action"`
+	Pattern string `json:"pattern"`
+	Enabled bool   `json:"enabled"`
+}
+
+// EvalResult captures the full policy simulation decision for an admin domain test.
+type EvalResult struct {
+	Domain          string           `json:"domain"`
+	Action          string           `json:"action"`
+	MatchedRule     string           `json:"matched_rule"`
+	MatchedPattern  string           `json:"matched_pattern"`
+	CustomRecordIP  string           `json:"custom_record_ip,omitempty"`
+	MatchingPresets []MatchingPreset `json:"matching_presets"`
+}
+
+// NormalizeQueryDomain extracts and normalizes a domain from user input (handles URLs, ports, trailing dots).
+func NormalizeQueryDomain(raw string) string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.Index(s, "://"); idx >= 0 {
+		s = s[idx+3:]
+	}
+	if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	if idx := strings.LastIndexByte(s, '@'); idx >= 0 {
+		s = s[idx+1:]
+	}
+	if idx := strings.LastIndexByte(s, ':'); idx > 0 {
+		s = s[:idx]
+	}
+	return normalizeDomain(s)
+}
+
+// EvaluateDetailed returns exact matching rule/pattern details plus all presets containing the domain.
+func (m *Matcher) EvaluateDetailed(rawDomain string, clientPolicies []string, clientCustomRecords map[string]string) EvalResult {
+	d := NormalizeQueryDomain(rawDomain)
+	res := EvalResult{
+		Domain:      d,
+		Action:      "DIRECT",
+		MatchedRule: "Direct",
+	}
+	if d == "" {
+		return res
+	}
+
+	presets := GetAllPresets()
+	m.mu.RLock()
+	for _, meta := range policyCatalogOrder {
+		if pat, ok := matchPatternInList(d, presets[meta.Name]); ok {
+			res.MatchingPresets = append(res.MatchingPresets, MatchingPreset{
+				Key:     meta.Key,
+				Name:    meta.Name,
+				Action:  PresetAction(meta.Name),
+				Pattern: pat,
+				Enabled: !m.disabledRules[meta.Name],
+			})
+		}
+	}
+	customProxied := append([]string(nil), m.customProxiedList...)
+	customBlocked := append([]string(nil), m.customBlockedList...)
+	customDirect := append([]string(nil), m.customDirectList...)
+	globalRecs := make(map[string]string, len(m.customRecords))
+	for k, v := range m.customRecords {
+		globalRecs[k] = v
+	}
+	m.mu.RUnlock()
+
+	if ip, pat, ok := lookupCustomRecordWithPattern(clientCustomRecords, d); ok {
+		res.Action = "CUSTOM_RECORD"
+		res.MatchedRule = RuleClientCustomRec
+		res.MatchedPattern = pat
+		res.CustomRecordIP = ip
+		return res
+	}
+	if ip, pat, ok := lookupCustomRecordWithPattern(globalRecs, d); ok {
+		res.Action = "CUSTOM_RECORD"
+		res.MatchedRule = RuleCustomRecord
+		res.MatchedPattern = pat
+		res.CustomRecordIP = ip
+		return res
+	}
+
+	act, rule := m.MatchForClient(d, clientPolicies)
+	res.MatchedRule = rule
+	switch act {
+	case ActionProxy:
+		res.Action = "PROXY"
+	case ActionBlock:
+		res.Action = "BLOCK"
+	default:
+		res.Action = "DIRECT"
+	}
+
+	switch rule {
+	case RuleCustomProxy:
+		res.MatchedPattern, _ = matchPatternInList(d, customProxied)
+	case RuleCustomBlock:
+		res.MatchedPattern, _ = matchPatternInList(d, customBlocked)
+	case RuleCustomDirect:
+		res.MatchedPattern, _ = matchPatternInList(d, customDirect)
+	case RuleDownloads:
+		res.MatchedPattern, _ = matchPatternInList(d, PresetDownloads)
+	case RuleRealtimeDirect, RuleUnproxyableDirect:
+		res.MatchedPattern, _ = matchPatternInList(d, forcedDirectGroups[rule])
+	default:
+		if list, ok := presets[rule]; ok {
+			res.MatchedPattern, _ = matchPatternInList(d, list)
+		}
+	}
+	return res
+}
+
+func lookupCustomRecordWithPattern(records map[string]string, d string) (string, string, bool) {
+	if len(records) == 0 {
+		return "", "", false
+	}
+	if ip, ok := records[d]; ok && ip != "" {
+		return ip, d, true
+	}
+	rem := d
+	for rem != "" {
+		pat := "*." + rem
+		if ip, ok := records[pat]; ok && ip != "" {
+			return ip, pat, true
+		}
+		idx := strings.IndexByte(rem, '.')
+		if idx < 0 {
+			break
+		}
+		rem = rem[idx+1:]
+	}
+	return "", "", false
+}
+
+func matchPatternInList(d string, patterns []string) (string, bool) {
+	for _, p := range patterns {
+		if normalizeDomain(p) == d {
+			return p, true
+		}
+	}
+	bestPat := ""
+	bestLen := -1
+	for _, p := range patterns {
+		np := normalizeDomain(p)
+		if !strings.HasPrefix(np, "*.") {
+			continue
+		}
+		suffix := strings.TrimPrefix(np, "*.")
+		if suffix == "" {
+			continue
+		}
+		if (d == suffix || strings.HasSuffix(d, "."+suffix)) && len(suffix) > bestLen {
+			bestLen = len(suffix)
+			bestPat = p
+		}
+	}
+	if bestPat != "" {
+		return bestPat, true
+	}
+	return "", false
 }
 
 func normalizeDomain(s string) string {

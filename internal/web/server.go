@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -32,6 +33,7 @@ import (
 	"github.com/ImNixar/PowerGamesDNS/internal/service"
 	"github.com/ImNixar/PowerGamesDNS/internal/service/acme"
 	"github.com/ImNixar/PowerGamesDNS/internal/version"
+	mdns "github.com/miekg/dns"
 )
 
 const (
@@ -203,6 +205,7 @@ func (ws *WebServer) buildAdminMux() *http.ServeMux {
 	mux.HandleFunc("/api/config/access", ws.requireAuth(ws.handleConfigAccess))
 	mux.HandleFunc("/api/config/server", ws.requireAuth(ws.handleConfigServer))
 	mux.HandleFunc("/api/policies", ws.requireAuth(ws.handleDashPolicies))
+	mux.HandleFunc("/api/policies/test", ws.requireAuth(ws.handlePolicyTest))
 	mux.HandleFunc("/api/cache/flush", ws.requireAuth(ws.handleDashFlushCache))
 
 	mux.HandleFunc("/api/clients", ws.requireAuth(ws.handleDashClients))
@@ -776,12 +779,23 @@ func (ws *WebServer) handleDashPolicies(w http.ResponseWriter, r *http.Request) 
 		catalog := matcher.PolicyCatalog()
 		items := make([]map[string]any, 0, len(catalog))
 		for _, meta := range catalog {
+			_, doms, act, _ := matcher.PresetDomains(meta.Key)
+			if doms == nil {
+				doms = []string{}
+			}
+			excl := matcher.PresetExclusions(meta.Name)
+			if excl == nil {
+				excl = []string{}
+			}
 			items = append(items, map[string]any{
 				"key":          meta.Key,
 				"name":         meta.Name,
 				"category":     meta.Category,
 				"description":  meta.Description,
+				"action":       act,
 				"domain_count": meta.DomainCount,
+				"domains":      doms,
+				"exclusions":   excl,
 				"enabled":      ws.matcher.IsRuleEnabled(meta.Name),
 			})
 		}
@@ -814,6 +828,142 @@ func (ws *WebServer) handleDashPolicies(w http.ResponseWriter, r *http.Request) 
 	default:
 		httpx.WriteMethodNotAllowed(w, "GET, HEAD, POST")
 	}
+}
+
+func isValidPolicyTestDomain(d string) bool {
+	if len(d) == 0 || len(d) > 253 {
+		return false
+	}
+	if _, err := netip.ParseAddr(d); err == nil {
+		return false
+	}
+	if !strings.Contains(d, ".") || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
+		return false
+	}
+	for i := 0; i < len(d); i++ {
+		ch := d[i]
+		ok := (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '.'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (ws *WebServer) handlePolicyTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		httpx.WriteMethodNotAllowed(w, "POST")
+		return
+	}
+	var req struct {
+		Domain   string `json:"domain"`
+		ClientID string `json:"client_id"`
+		Probe    bool   `json:"probe"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		httpx.WriteJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	dom := matcher.NormalizeQueryDomain(req.Domain)
+	if !isValidPolicyTestDomain(dom) {
+		httpx.WriteJSONError(w, http.StatusBadRequest, "enter a valid domain name (e.g. auth.riotgames.com)")
+		return
+	}
+
+	var clientPolicies []string
+	var clientRecs map[string]string
+	clientName := ""
+	if cid := strings.TrimSpace(req.ClientID); cid != "" {
+		c, err := ws.db.GetClient(cid)
+		if err != nil {
+			httpx.WriteClientError(w, err)
+			return
+		}
+		clientPolicies = c.CustomPolicies
+		clientRecs = c.CustomRecords
+		clientName = c.Name
+	}
+
+	ev := ws.matcher.EvaluateDetailed(dom, clientPolicies, clientRecs)
+	if ev.MatchingPresets == nil {
+		ev.MatchingPresets = []matcher.MatchingPreset{}
+	}
+
+	effectiveAnswer := "Upstream DNS (Direct)"
+	switch ev.Action {
+	case "CUSTOM_RECORD":
+		effectiveAnswer = ev.CustomRecordIP
+	case "PROXY":
+		pub := strings.TrimSpace(ws.settings.GetPublicIP())
+		if pub == "" {
+			pub = "Gateway Public IP"
+		}
+		effectiveAnswer = pub + " (SNI Proxy Relay)"
+	case "BLOCK":
+		effectiveAnswer = "0.0.0.0 / :: (Sinkhole / NXDOMAIN)"
+	}
+
+	resp := map[string]any{
+		"domain":           ev.Domain,
+		"client_id":        strings.TrimSpace(req.ClientID),
+		"client_name":      clientName,
+		"action":           ev.Action,
+		"matched_rule":     ev.MatchedRule,
+		"matched_pattern":  ev.MatchedPattern,
+		"custom_record_ip": ev.CustomRecordIP,
+		"effective_answer": effectiveAnswer,
+		"matching_presets": ev.MatchingPresets,
+		"probed":           req.Probe,
+	}
+
+	if req.Probe && ws.upstreams != nil {
+		q := new(mdns.Msg)
+		q.SetQuestion(mdns.Fqdn(dom), mdns.TypeA)
+		q.RecursionDesired = true
+
+		start := time.Now()
+		ans, uErr := ws.upstreams.Exchange(q)
+		dnsMs := float64(int(float64(time.Since(start).Microseconds())/100.0)) / 10.0
+		resp["upstream_rtt_ms"] = dnsMs
+		if uErr != nil {
+			resp["upstream_error"] = uErr.Error()
+		} else if ans != nil {
+			resp["upstream_rcode"] = mdns.RcodeToString[ans.Rcode]
+			var ips []string
+			var safeTarget string
+			for _, rr := range ans.Answer {
+				switch rec := rr.(type) {
+				case *mdns.A:
+					s := rec.A.String()
+					ips = append(ips, s)
+					if safeTarget == "" {
+						if addr, pErr := netip.ParseAddr(s); pErr == nil && addr.IsGlobalUnicast() && !addr.IsPrivate() && !addr.IsLoopback() && !addr.IsLinkLocalUnicast() {
+							safeTarget = s
+						}
+					}
+				case *mdns.AAAA:
+					s := rec.AAAA.String()
+					ips = append(ips, s)
+				}
+			}
+			resp["upstream_ips"] = ips
+			if safeTarget != "" {
+				tStart := time.Now()
+				conn, tErr := net.DialTimeout("tcp", net.JoinHostPort(safeTarget, "443"), 2200*time.Millisecond)
+				tMs := float64(int(float64(time.Since(tStart).Microseconds())/100.0)) / 10.0
+				resp["sni_443_rtt_ms"] = tMs
+				if tErr == nil {
+					_ = conn.Close()
+					resp["sni_443_reachable"] = true
+				} else {
+					resp["sni_443_reachable"] = false
+					resp["sni_443_error"] = tErr.Error()
+				}
+			}
+		}
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (ws *WebServer) handleDashFlushCache(w http.ResponseWriter, r *http.Request) {

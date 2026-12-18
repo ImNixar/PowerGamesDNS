@@ -14,6 +14,7 @@
   var clientsCache = [];
   var policiesCache = [];
   var activePolicyCat = 'All';
+  var activeInspectKey = '';
   var activeSnipLang = 'curl';
   var activeCardClient = null;
   var activeCardLang = 'en';
@@ -385,6 +386,20 @@
     } finally { btn.disabled = false; }
   });
 
+  function populatePolicyTestClients() {
+    var sel = document.getElementById('pol-test-client');
+    if (!sel) return;
+    var cur = sel.value;
+    sel.innerHTML = '<option value="">Global Server Rules</option>';
+    clientsCache.forEach(function (c) {
+      var opt = document.createElement('option');
+      opt.value = c.id;
+      opt.textContent = c.name + (c.enabled ? '' : ' (Disabled)');
+      sel.appendChild(opt);
+    });
+    if (cur) sel.value = cur;
+  }
+
   // Clients
   async function loadClients() {
     try {
@@ -392,6 +407,7 @@
       clientsCache = data.clients || [];
       document.getElementById('allow-all-chk').checked = !!data.allow_all;
       renderClients();
+      populatePolicyTestClients();
     } catch (e) { toast('Load clients failed: ' + e.message, 'err'); }
   }
 
@@ -664,14 +680,29 @@
     }
   });
 
-  // Policies
+  // Policies + Inspector + Live Domain Tester
   async function loadPolicies() {
     try {
       var data = await apiJSON('/api/policies');
       policiesCache = data.policies || [];
+      if (clientsCache.length === 0) loadClients(); else populatePolicyTestClients();
       renderPolicyCategories();
       renderPolicies();
+      if (activeInspectKey) {
+        var cur = policiesCache.find(function (x) { return x.key === activeInspectKey; });
+        if (cur && document.getElementById('policy-inspect-modal').classList.contains('open')) {
+          renderInspectModal(cur);
+        }
+      }
     } catch (e) { toast('Load policies failed: ' + e.message, 'err'); }
+  }
+
+  function policyActionBadge(act) {
+    if (act === 'BLOCK') return '<span class="badge badge-bad">BLOCK</span>';
+    if (act === 'BANDWIDTH_VETO') return '<span class="badge badge-warn">VETO / PROXY</span>';
+    if (act === 'CUSTOM_RECORD') return '<span class="badge badge-info">CUSTOM RECORD</span>';
+    if (act === 'DIRECT') return '<span class="badge badge-ok">DIRECT</span>';
+    return '<span class="badge badge-info">PROXY</span>';
   }
 
   function renderPolicyCategories() {
@@ -694,20 +725,203 @@
     grid.innerHTML = '';
     policiesCache.forEach(function (p) {
       if (activePolicyCat !== 'All' && p.category !== activePolicyCat) return;
-      var hay = (p.name + ' ' + p.category + ' ' + (p.description || '')).toLowerCase();
+      var doms = p.domains || [];
+      var hay = (p.name + ' ' + p.category + ' ' + (p.description || '') + ' ' + doms.join(' ')).toLowerCase();
       if (q && hay.indexOf(q) < 0) return;
+
+      var preview = doms.slice(0, 3).map(function (d) { return '<span class="chip">' + esc(d) + '</span>'; }).join('');
+      if (doms.length > 3) preview += '<span class="chip">+' + (doms.length - 3) + ' more</span>';
 
       var div = document.createElement('div');
       div.className = 'policy-item';
       div.innerHTML =
-        '<div><strong>' + esc(p.name) + '</strong>' +
-        '<div class="stat-sub">' + esc(p.category) + ' • ' + p.domain_count + ' rules</div>' +
-        '<div class="stat-sub">' + esc(p.description || '') + '</div></div>' +
-        '<label class="switch"><input type="checkbox" ' + (p.enabled ? 'checked' : '') + ' data-pol-key="' + esc(p.key) + '"><span class="slider"></span></label>';
+        '<div style="min-width:0;flex:1">' +
+          '<div class="row" style="gap:6px"><strong>' + esc(p.name) + '</strong>' + policyActionBadge(p.action) + '</div>' +
+          '<div class="stat-sub">' + esc(p.category) + ' • ' + p.domain_count + ' rules</div>' +
+          '<div class="stat-sub">' + esc(p.description || '') + '</div>' +
+          '<div class="domain-chips">' + preview + '</div>' +
+        '</div>' +
+        '<div style="display:grid;gap:8px;justify-items:end;flex-shrink:0">' +
+          '<label class="switch"><input type="checkbox" ' + (p.enabled ? 'checked' : '') + ' data-pol-key="' + esc(p.key) + '"><span class="slider"></span></label>' +
+          '<button class="btn btn-sm" data-inspect-pol="' + esc(p.key) + '">Inspect (' + p.domain_count + ')</button>' +
+        '</div>';
       grid.appendChild(div);
     });
   }
   document.getElementById('policy-search').addEventListener('input', renderPolicies);
+
+  function renderInspectModal(p) {
+    activeInspectKey = p.key;
+    document.getElementById('pi-title').textContent = p.name;
+    document.getElementById('pi-desc').textContent = p.description || '';
+    document.getElementById('pi-meta').innerHTML =
+      policyActionBadge(p.action) +
+      '<span class="badge badge-info">' + esc(p.category) + '</span>' +
+      '<span class="badge ' + (p.enabled ? 'badge-ok' : 'badge-bad') + '">' + (p.enabled ? 'Enabled' : 'Disabled') + '</span>' +
+      '<span class="stat-sub">' + (p.domains || []).length + ' rules</span>';
+
+    var toggleBtn = document.getElementById('pi-toggle-btn');
+    toggleBtn.textContent = p.enabled ? 'Disable Preset' : 'Enable Preset';
+    toggleBtn.className = 'btn btn-sm ' + (p.enabled ? 'btn-danger' : 'btn-primary');
+
+    var exclBox = document.getElementById('pi-exclusions');
+    if (p.exclusions && p.exclusions.length > 0) {
+      exclBox.style.display = 'block';
+      exclBox.innerHTML = '<strong>Built-in Bypass / Safety Exceptions:</strong> ' + p.exclusions.map(esc).join(' • ');
+    } else {
+      exclBox.style.display = 'none';
+      exclBox.textContent = '';
+    }
+
+    var q = (document.getElementById('pi-search').value || '').toLowerCase();
+    var listEl = document.getElementById('pi-rules-list');
+    listEl.innerHTML = '';
+    var doms = p.domains || [];
+    var shown = 0;
+    doms.forEach(function (pat) {
+      if (q && pat.toLowerCase().indexOf(q) < 0) return;
+      shown++;
+      var sample = pat.replace(/^\*\./, '');
+      var row = document.createElement('div');
+      row.className = 'rule-row';
+      row.innerHTML =
+        '<code>' + esc(pat) + '</code>' +
+        '<div class="row">' +
+          '<button class="btn btn-sm" data-pi-copy="' + esc(pat) + '">Copy</button>' +
+          '<button class="btn btn-sm btn-primary" data-pi-test="' + esc(sample) + '">Test</button>' +
+        '</div>';
+      listEl.appendChild(row);
+    });
+    if (shown === 0) {
+      listEl.innerHTML = '<div class="rule-row"><span class="stat-sub">No matching rules inside preset.</span></div>';
+    }
+  }
+
+  function openInspectModal(key) {
+    var p = policiesCache.find(function (x) { return x.key === key; });
+    if (!p) return;
+    document.getElementById('pi-search').value = '';
+    var testOut = document.getElementById('pi-test-out');
+    testOut.classList.remove('open');
+    testOut.innerHTML = '';
+    renderInspectModal(p);
+    document.getElementById('policy-inspect-modal').classList.add('open');
+  }
+
+  function formatPolicyTestHTML(res) {
+    var html =
+      '<div class="row-between">' +
+        '<div class="row">' + policyActionBadge(res.action) +
+          '<code>' + esc(res.domain) + '</code>' +
+          '<span class="stat-sub">Rule: <strong>' + esc(res.matched_rule) + '</strong>' +
+          (res.matched_pattern ? ' (<code>' + esc(res.matched_pattern) + '</code>)' : '') +
+          '</span>' +
+        '</div>' +
+        '<span class="stat-sub">DNS Answer: <code>' + esc(res.effective_answer) + '</code></span>' +
+      '</div>';
+
+    if (res.client_name) {
+      html += '<div class="stat-sub" style="margin-top:6px">Evaluated for subscriber: <strong>' + esc(res.client_name) + '</strong></div>';
+    }
+
+    if (res.matching_presets && res.matching_presets.length > 0) {
+      html += '<div class="row" style="margin-top:8px"><span class="stat-sub">Presets containing domain:</span>';
+      res.matching_presets.forEach(function (mp) {
+        html += '<button type="button" class="btn btn-sm" data-jump-inspect="' + esc(mp.key) + '">' +
+          esc(mp.name) + ' (' + (mp.enabled ? 'ON' : 'OFF') + ')</button>';
+      });
+      html += '</div>';
+    }
+
+    if (res.probed) {
+      var dnsLine = '';
+      if (res.upstream_error) {
+        dnsLine = '<span class="badge badge-bad">Upstream Error</span> ' + esc(res.upstream_error);
+      } else {
+        var ips = (res.upstream_ips && res.upstream_ips.length) ? res.upstream_ips.join(', ') : 'No A/AAAA';
+        dnsLine = '<span class="badge badge-ok">Upstream ' + esc(res.upstream_rcode || 'OK') + ' (' + Number(res.upstream_rtt_ms || 0).toFixed(1) + ' ms)</span> <code>' + esc(ips) + '</code>';
+        if (res.sni_443_reachable === true) {
+          dnsLine += ' • <span class="badge badge-ok">TCP :443 ' + Number(res.sni_443_rtt_ms || 0).toFixed(1) + ' ms</span>';
+        } else if (res.sni_443_reachable === false) {
+          dnsLine += ' • <span class="badge badge-bad">TCP :443 Failed</span>';
+        }
+      }
+      html += '<div class="row" style="margin-top:8px">' + dnsLine + '</div>';
+    }
+    return html;
+  }
+
+  async function runDomainPolicyTest(rawDomain, targetBox, probeOverride) {
+    var dom = (rawDomain || '').trim();
+    if (!dom) { toast('Enter a domain or URL to test', 'err'); return; }
+    var probe = typeof probeOverride === 'boolean' ? probeOverride : document.getElementById('pol-test-probe').checked;
+    var clientId = document.getElementById('pol-test-client').value;
+    targetBox.classList.add('open');
+    targetBox.innerHTML = '<div class="stat-sub">Evaluating policy rules' + (probe ? ' & probing upstream/TCP:443' : '') + '...</div>';
+    try {
+      var res = await apiJSON('/api/policies/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ domain: dom, client_id: clientId, probe: probe })
+      });
+      targetBox.innerHTML = formatPolicyTestHTML(res);
+    } catch (err) {
+      targetBox.innerHTML = '<div class="badge badge-bad">Error</div> <span class="stat-sub">' + esc(err.message) + '</span>';
+      toast(err.message, 'err');
+    }
+  }
+
+  document.getElementById('pol-test-btn').addEventListener('click', function () {
+    runDomainPolicyTest(document.getElementById('pol-test-domain').value, document.getElementById('pol-test-result'));
+  });
+  document.getElementById('pol-test-domain').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      document.getElementById('pol-test-btn').click();
+    }
+  });
+  document.getElementById('pol-test-result').addEventListener('click', function (e) {
+    var jb = e.target.closest('button[data-jump-inspect]');
+    if (jb) openInspectModal(jb.dataset.jumpInspect);
+  });
+
+  document.getElementById('close-pi-modal').addEventListener('click', function () {
+    document.getElementById('policy-inspect-modal').classList.remove('open');
+  });
+  document.getElementById('pi-search').addEventListener('input', function () {
+    var p = policiesCache.find(function (x) { return x.key === activeInspectKey; });
+    if (p) renderInspectModal(p);
+  });
+  document.getElementById('pi-copy-btn').addEventListener('click', function () {
+    var p = policiesCache.find(function (x) { return x.key === activeInspectKey; });
+    if (p && p.domains) copyText(p.domains.join('\n'), p.name + ' rules');
+  });
+  document.getElementById('pi-toggle-btn').addEventListener('click', async function () {
+    var p = policiesCache.find(function (x) { return x.key === activeInspectKey; });
+    if (!p) return;
+    var next = !p.enabled;
+    try {
+      await apiJSON('/api/policies', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: p.key, enabled: next }) });
+      p.enabled = next;
+      renderInspectModal(p);
+      renderPolicies();
+      toast(p.name + (next ? ' enabled' : ' disabled'), 'ok');
+    } catch (err) { toast(err.message, 'err'); }
+  });
+  document.getElementById('pi-rules-list').addEventListener('click', function (e) {
+    var cb = e.target.closest('button[data-pi-copy]');
+    if (cb) { copyText(cb.dataset.piCopy, 'Pattern'); return; }
+    var tb = e.target.closest('button[data-pi-test]');
+    if (tb) {
+      document.getElementById('pol-test-domain').value = tb.dataset.piTest;
+      runDomainPolicyTest(tb.dataset.piTest, document.getElementById('pi-test-out'));
+    }
+  });
+
+  document.getElementById('policy-grid').addEventListener('click', function (e) {
+    var ib = e.target.closest('button[data-inspect-pol]');
+    if (ib) openInspectModal(ib.dataset.inspectPol);
+  });
 
   document.getElementById('policy-grid').addEventListener('change', async function (e) {
     var key = e.target.dataset.polKey;
