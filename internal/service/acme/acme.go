@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -161,6 +162,16 @@ func (m *Manager) Issue(ctx context.Context, domain, email, purpose string) (cer
 		m.client = &xacme.Client{
 			Key:          m.accountKey,
 			DirectoryURL: m.directoryURL,
+			HTTPClient: &http.Client{
+				Timeout: 20 * time.Second,
+				Transport: &http.Transport{
+					DialContext: (&net.Dialer{
+						Timeout:       8 * time.Second,
+						FallbackDelay: 300 * time.Millisecond,
+					}).DialContext,
+					TLSHandshakeTimeout: 8 * time.Second,
+				},
+			},
 		}
 	}
 	client := m.client

@@ -390,11 +390,20 @@ func (ws *WebServer) Start() error {
 			bindHost = "::"
 		}
 		cPath, kPath, err := ws.panelCertificatePair()
-		if err != nil {
-			return fmt.Errorf("panel TLS required for domain %q: %w", tlsSnap.Domain, err)
-		}
 		holder := newCertHolder(nil)
-		if err := holder.Load(cPath, kPath); err != nil {
+		if err != nil {
+			if !tlsSnap.AutoCert {
+				return fmt.Errorf("panel TLS required for domain %q: %w", tlsSnap.Domain, err)
+			}
+			_, fbCert, fbKey, fbErr := service.LoadOrGenerateTLSConfig(database.TLSSettingsSnapshot{}, ws.certDir)
+			if fbErr != nil {
+				return fmt.Errorf("panel TLS fallback failed for %q: %w", tlsSnap.Domain, fbErr)
+			}
+			if loadErr := holder.Load(fbCert, fbKey); loadErr != nil {
+				return fmt.Errorf("load fallback certificate: %w", loadErr)
+			}
+			log.Printf("[WEB] domain %s pending ACME issuance; serving panel temporarily with fallback TLS until Let's Encrypt completes", tlsSnap.Domain)
+		} else if err := holder.Load(cPath, kPath); err != nil {
 			return fmt.Errorf("load panel certificate: %w", err)
 		}
 		ws.certHolder = holder

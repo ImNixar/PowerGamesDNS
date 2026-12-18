@@ -342,17 +342,16 @@ func main() {
 		},
 	})
 
-	// Start SNI proxy FIRST so port 80 handles HTTP-01 challenges during initial ACME issuance.
+	// Start SNI proxy FIRST so port 80 handles HTTP-01 challenges immediately.
 	if err := sniSrv.Start(); err != nil {
 		log.Fatalf("[BOOT] SNI proxy start failed: %v", err)
 	}
 	defer sniSrv.Stop()
 
-	webSrv.StartACMEIfNeeded()
-
 	tlsCfg, _, _, tlsErr := service.LoadOrGenerateTLSConfig(tlsSettings.Snapshot(), certDir)
 	if tlsErr != nil {
-		log.Printf("[WARN] TLS config load warning: %v", tlsErr)
+		log.Printf("[WARN] %v — starting DNS/DoT/DoH with temporary fallback TLS until ACME completes", tlsErr)
+		tlsCfg, _, _, _ = service.LoadOrGenerateTLSConfig(database.TLSSettingsSnapshot{}, certDir)
 	}
 
 	// Optional dedicated DoT/DoH certificate
@@ -387,6 +386,8 @@ func main() {
 		log.Fatalf("[BOOT] Web server start failed: %v", err)
 	}
 	defer webSrv.Stop()
+
+	webSrv.StartACMEIfNeeded()
 
 	ctlOps := &daemonControl{
 		db:           db,

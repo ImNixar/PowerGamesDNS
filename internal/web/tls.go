@@ -15,7 +15,7 @@ import (
 	"github.com/ImNixar/PowerGamesDNS/internal/service/acme"
 )
 
-const acmeIssueTimeout = 5 * time.Minute
+const acmeIssueTimeout = 90 * time.Second
 
 func (ws *WebServer) handleACMEStatus(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -87,6 +87,9 @@ func (ws *WebServer) handleTLSIssue(w http.ResponseWriter, r *http.Request) {
 			if ws.certHolder != nil {
 				_ = ws.certHolder.Load(certPath, keyPath)
 			}
+			if ws.tlsSettings.GetDoTDomain() == "" {
+				_ = ws.applyDotPurpose(certPath, keyPath)
+			}
 		case "subscription":
 			_ = ws.subSettings.Apply(ws.db, func(s *database.SubscriptionSettings) {
 				s.Domain = domain
@@ -126,7 +129,8 @@ func (ws *WebServer) applyDotPurpose(certPath, keyPath string) error {
 	return ws.dotCertHolder.Load(certPath, keyPath)
 }
 
-// StartACMEIfNeeded issues initial Let's Encrypt certificates synchronously at boot when auto_cert is enabled.
+// StartACMEIfNeeded launches initial Let's Encrypt issuance asynchronously in the background
+// when auto_cert is enabled and no valid certificate exists yet, so DNS & Control Socket never block.
 func (ws *WebServer) StartACMEIfNeeded() {
 	if ws.acmeMgr == nil {
 		return
@@ -138,18 +142,32 @@ func (ws *WebServer) StartACMEIfNeeded() {
 	if service.ValidateDomainCertificate(snap.CertPath, snap.KeyPath, snap.Domain) == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), acmeIssueTimeout)
-	defer cancel()
-	log.Printf("[ACME] issuing initial certificate for %s via port 80 HTTP-01...", snap.Domain)
-	certPath, keyPath, err := ws.acmeMgr.Issue(ctx, snap.Domain, snap.Email, "panel")
-	if err != nil {
-		log.Printf("[ACME] initial issue failed for %s: %v", snap.Domain, err)
+	if !ws.acmeRunning.CompareAndSwap(false, true) {
 		return
 	}
-	if pemKey, kErr := ws.acmeMgr.ExportAccountKeyPEM(); kErr == nil && pemKey != "" {
-		_ = ws.db.SetSetting("acme", map[string]string{"account_key": pemKey})
-	}
-	_ = ws.tlsSettings.SetCertPaths(ws.db, certPath, keyPath)
+	go func() {
+		defer ws.acmeRunning.Store(false)
+		ctx, cancel := context.WithTimeout(context.Background(), acmeIssueTimeout)
+		defer cancel()
+		log.Printf("[ACME] issuing initial certificate for %s via port 80 HTTP-01...", snap.Domain)
+		certPath, keyPath, err := ws.acmeMgr.Issue(ctx, snap.Domain, snap.Email, "panel")
+		if err != nil {
+			log.Printf("[ACME] initial issue failed for %s: %v (panel running with fallback cert; retry from Settings or check port 80 / DNS A record)", snap.Domain, err)
+			return
+		}
+		if pemKey, kErr := ws.acmeMgr.ExportAccountKeyPEM(); kErr == nil && pemKey != "" {
+			_ = ws.db.SetSetting("acme", map[string]string{"account_key": pemKey})
+		}
+		_ = ws.tlsSettings.SetCertPaths(ws.db, certPath, keyPath)
+		if ws.certHolder != nil {
+			_ = ws.certHolder.Load(certPath, keyPath)
+		}
+		if ws.tlsSettings.GetDoTDomain() == "" {
+			_ = ws.applyDotPurpose(certPath, keyPath)
+		}
+		_ = ws.rebindSubscriberListener()
+		log.Printf("[ACME] initial certificate issued and hot-swapped for %s", snap.Domain)
+	}()
 }
 
 // RenewIfDue renews the panel certificate if < 30 days remain.
