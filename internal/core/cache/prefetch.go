@@ -28,7 +28,8 @@ func (c *Cache) Lookup(q dns.Question) (*dns.Msg, bool) {
 	}
 
 	expired := now.After(entry.expireAt)
-	servable := !expired || (c.staleFor > 0 && now.Before(entry.expireAt.Add(c.staleFor)))
+	staleWin := c.staleWindow()
+	servable := !expired || (staleWin > 0 && now.Before(entry.expireAt.Add(staleWin)))
 	refresh := c.refresher()
 
 	if !servable || (expired && refresh == nil) {

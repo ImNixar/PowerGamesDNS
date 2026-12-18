@@ -34,7 +34,7 @@ type Cache struct {
 	maxSize        int
 	minTTL         uint32
 	maxTTL         uint32
-	staleFor       time.Duration
+	staleForNs     atomic.Int64
 	hits           atomic.Uint64
 	misses         atomic.Uint64
 	staleServed    atomic.Uint64
@@ -82,11 +82,11 @@ func NewCache(maxSize, minTTL, maxTTL int) *Cache {
 		maxSize:    maxSize,
 		minTTL:     uint32(minTTL),
 		maxTTL:     uint32(maxTTL),
-		staleFor:   defaultStaleWindow,
 		inflight:   make(map[string]struct{}),
 		refreshSem: make(chan struct{}, maxRefreshWorkers),
 		stopCh:     make(chan struct{}),
 	}
+	c.staleForNs.Store(int64(defaultStaleWindow))
 	for i := range c.shards {
 		c.shards[i].entries = make(map[string]*cacheEntry)
 	}
@@ -99,7 +99,11 @@ func (c *Cache) SetStaleWindow(d time.Duration) {
 	if d < 0 {
 		d = 0
 	}
-	c.staleFor = d
+	c.staleForNs.Store(int64(d))
+}
+
+func (c *Cache) staleWindow() time.Duration {
+	return time.Duration(c.staleForNs.Load())
 }
 
 // SetRefresher wires the upstream refresh callback used for serve-stale & prefetching.
@@ -376,7 +380,7 @@ func (c *Cache) cleanupLoop() {
 		case <-c.stopCh:
 			return
 		case now := <-t.C:
-			cutoff := now.Add(-c.staleFor)
+			cutoff := now.Add(-c.staleWindow())
 			for i := range c.shards {
 				s := &c.shards[i]
 				s.mu.Lock()

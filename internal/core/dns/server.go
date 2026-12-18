@@ -118,12 +118,24 @@ func (s *Server) Start() error {
 	}
 	limitedTCP := netutil.LimitListener(tcpLn, maxTCPConns)
 
-	udpSrv := &dns.Server{PacketConn: pc, Handler: s.handler}
+	udpStarted := make(chan struct{})
+	udpDone := make(chan struct{})
+	var udpStartOnce sync.Once
+	udpSrv := &dns.Server{
+		PacketConn:        pc,
+		Handler:           s.handler,
+		NotifyStartedFunc: func() { udpStartOnce.Do(func() { close(udpStarted) }) },
+	}
+
+	tcpStarted := make(chan struct{})
+	tcpDone := make(chan struct{})
+	var tcpStartOnce sync.Once
 	tcpSrv := &dns.Server{
-		Listener:      limitedTCP,
-		Handler:       s.handler,
-		IdleTimeout:   func() time.Duration { return tcpIdleTimeout },
-		MaxTCPQueries: -1,
+		Listener:          limitedTCP,
+		Handler:           s.handler,
+		IdleTimeout:       func() time.Duration { return tcpIdleTimeout },
+		MaxTCPQueries:     -1,
+		NotifyStartedFunc: func() { tcpStartOnce.Do(func() { close(tcpStarted) }) },
 	}
 
 	s.mu.Lock()
@@ -132,15 +144,26 @@ func (s *Server) Start() error {
 	s.mu.Unlock()
 
 	go func() {
+		defer close(udpDone)
 		if err := udpSrv.ActivateAndServe(); err != nil && !errors.Is(err, net.ErrClosed) {
 			log.Printf("[DNS] UDP server stopped: %v", err)
 		}
 	}()
 	go func() {
+		defer close(tcpDone)
 		if err := tcpSrv.ActivateAndServe(); err != nil && !errors.Is(err, net.ErrClosed) {
 			log.Printf("[DNS] TCP server stopped: %v", err)
 		}
 	}()
+
+	select {
+	case <-udpStarted:
+	case <-udpDone:
+	}
+	select {
+	case <-tcpStarted:
+	case <-tcpDone:
+	}
 
 	if s.tlsConfig != nil {
 		s.tlsMu.Lock()
@@ -168,21 +191,30 @@ func (s *Server) startDoTLocked() error {
 		return err
 	}
 	tlsLn := tls.NewListener(netutil.LimitListener(rawLn, maxDoTConns), cfg)
+	dotStarted := make(chan struct{})
+	dotDone := make(chan struct{})
+	var dotStartOnce sync.Once
 	dotSrv := &dns.Server{
-		Listener:      tlsLn,
-		Net:           "tcp-tls",
-		Handler:       s.handler.ServeWithProto("DoT"),
-		IdleTimeout:   func() time.Duration { return dotIdleTimeout },
-		MaxTCPQueries: -1,
+		Listener:          tlsLn,
+		Net:               "tcp-tls",
+		Handler:           s.handler.ServeWithProto("DoT"),
+		IdleTimeout:       func() time.Duration { return dotIdleTimeout },
+		MaxTCPQueries:     -1,
+		NotifyStartedFunc: func() { dotStartOnce.Do(func() { close(dotStarted) }) },
 	}
 	s.mu.Lock()
 	s.dotServer = dotSrv
 	s.mu.Unlock()
 	go func() {
+		defer close(dotDone)
 		if err := dotSrv.ActivateAndServe(); err != nil && !errors.Is(err, net.ErrClosed) {
 			log.Printf("[DNS] DoT server stopped: %v", err)
 		}
 	}()
+	select {
+	case <-dotStarted:
+	case <-dotDone:
+	}
 	return nil
 }
 
