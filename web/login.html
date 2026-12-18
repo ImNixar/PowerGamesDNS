@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PowerGamesDNS — Sign In</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at top,#0e1b35 0%,#050811 65%);color:#e2e8f0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px}
+  .card{width:100%;max-width:400px;background:rgba(15,23,42,.92);border:1px solid #1e293b;border-radius:18px;padding:28px;box-shadow:0 16px 50px rgba(0,0,0,.5)}
+  h1{margin:0 0 6px;font-size:1.35rem;color:#00f0ff;letter-spacing:.03em}
+  p{margin:0 0 20px;font-size:.88rem;color:#94a3b8}
+  label{display:block;font-size:.8rem;color:#94a3b8;margin-bottom:6px}
+  input{width:100%;background:#090f1d;border:1px solid #334155;color:#fff;padding:11px 12px;border-radius:10px;font-size:.95rem;margin-bottom:14px;outline:none}
+  input:focus{border-color:#00f0ff}
+  button{width:100%;padding:12px;border:none;border-radius:10px;background:linear-gradient(135deg,#00d2ff,#3a7bd5);color:#04101f;font-weight:700;font-size:.95rem;cursor:pointer}
+  button:hover{filter:brightness(1.08)}
+  .err{display:none;background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.4);color:#fca5a5;padding:10px;border-radius:10px;font-size:.85rem;margin-bottom:14px}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>⚡ PowerGamesDNS</h1>
+  <p>Operator Control Panel</p>
+  <div class="err" id="err"></div>
+  <form id="login-form">
+    <label for="u">Username</label>
+    <input id="u" type="text" autocomplete="username" value="admin" required>
+    <label for="p">Password</label>
+    <input id="p" type="password" autocomplete="current-password" required>
+    <div id="totp-wrap" class="hidden">
+      <label for="c">Two-Factor Code (6 digits)</label>
+      <input id="c" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456">
+    </div>
+    <button type="submit" id="btn">Sign In</button>
+  </form>
+</div>
+<script>
+(function(){
+  var BASE='__PGDNS_ADMIN_BASE__';
+  if(BASE.indexOf('__PGDNS')===0){
+    var m=location.pathname.match(/^(\/[0-9a-f]{16})(?=\/|$)/);
+    BASE=m?m[1]:'';
+  }
+  var form=document.getElementById('login-form');
+  var errEl=document.getElementById('err');
+  var totpWrap=document.getElementById('totp-wrap');
+  form.addEventListener('submit',async function(e){
+    e.preventDefault();
+    errEl.style.display='none';
+    var body={
+      username:document.getElementById('u').value.trim(),
+      password:document.getElementById('p').value,
+      code:document.getElementById('c').value.trim()
+    };
+    try{
+      var res=await fetch(BASE+'/api/auth/login',{
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(body)
+      });
+      var data=await res.json();
+      if(!res.ok){
+        if(data.twofactor_required){
+          totpWrap.classList.remove('hidden');
+          document.getElementById('c').focus();
+        }
+        errEl.textContent=data.error||'Authentication failed';
+        errEl.style.display='block';
+        return;
+      }
+      localStorage.setItem('pgdns_session',data.token);
+      if(data.password_weak){
+        localStorage.setItem('pgdns_pwd_weak','1');
+      }else{
+        localStorage.removeItem('pgdns_pwd_weak');
+      }
+      location.href=BASE+'/dash/';
+    }catch(ex){
+      errEl.textContent='Network error';
+      errEl.style.display='block';
+    }
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,526 @@
+package api
+
+import (
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/ImNixar/PowerGamesDNS/internal/core/cache"
+	"github.com/ImNixar/PowerGamesDNS/internal/core/matcher"
+	"github.com/ImNixar/PowerGamesDNS/internal/crypto"
+	"github.com/ImNixar/PowerGamesDNS/internal/database"
+	"github.com/ImNixar/PowerGamesDNS/internal/httpx"
+	"github.com/ImNixar/PowerGamesDNS/internal/netutil"
+	"github.com/ImNixar/PowerGamesDNS/internal/service"
+	"github.com/ImNixar/PowerGamesDNS/internal/version"
+)
+
+// Router mounts both REST API v1 (deprecated) and REST API v2.
+type Router struct {
+	db       *database.DB
+	settings *database.ServerSettings
+	clients  *service.ClientService
+	stats    *service.StatsService
+	matcher  *matcher.Matcher
+	cache    *cache.Cache
+	sessions *service.SessionManager
+	totpGate func(*http.Request) error
+}
+
+// NewRouter creates a REST API router.
+func NewRouter(
+	db *database.DB,
+	settings *database.ServerSettings,
+	clients *service.ClientService,
+	stats *service.StatsService,
+	m *matcher.Matcher,
+	c *cache.Cache,
+	sessions *service.SessionManager,
+	totpGate func(*http.Request) error,
+) *Router {
+	return &Router{
+		db:       db,
+		settings: settings,
+		clients:  clients,
+		stats:    stats,
+		matcher:  m,
+		cache:    c,
+		sessions: sessions,
+		totpGate: totpGate,
+	}
+}
+
+// Register attaches all v1 and v2 API endpoints onto mux.
+func (a *Router) Register(mux *http.ServeMux) {
+	// v1 routes
+	mux.HandleFunc("/api/v1/version", a.BindGate(a.DeprecateV1(a.handleVersion)))
+	mux.HandleFunc("/api/v1/docs", a.BindGate(a.handleDocs))
+	mux.HandleFunc("/api/v1/openapi.json", a.BindGate(a.handleOpenAPIJSON))
+	mux.HandleFunc("/api/v1/status", a.SecurityMiddleware(a.DeprecateV1(a.handleStatus)))
+	mux.HandleFunc("/api/v1/clients", a.SecurityMiddleware(a.DeprecateV1(a.handleClients)))
+	mux.HandleFunc("/api/v1/clients/", a.SecurityMiddleware(a.DeprecateV1(a.handleClientAction)))
+	mux.HandleFunc("/api/v1/policies", a.SecurityMiddleware(a.DeprecateV1(a.handlePolicies)))
+	mux.HandleFunc("/api/v1/cache/flush", a.SecurityMiddleware(a.DeprecateV1(a.handleFlushCache)))
+	mux.HandleFunc("/api/v1/api-key", a.SecurityMiddleware(a.DeprecateV1(a.handleAPIKey)))
+	mux.HandleFunc("/api/server/restart", a.SecurityMiddleware(a.handleRestart))
+
+	// v2 routes
+	a.RegisterV2(mux)
+}
+
+func (a *Router) apiBindAllowed(r *http.Request) bool {
+	if a.settings.GetAPIBind() == "0.0.0.0" {
+		return true
+	}
+	peer := netutil.PeerIP(r)
+	addr, err := netip.ParseAddr(peer)
+	return err == nil && addr.Unmap().IsLoopback()
+}
+
+// BindGate enforces the api_bind loopback gate without requiring an API key.
+func (a *Router) BindGate(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !a.apiBindAllowed(r) {
+			httpx.WriteJSONError(w, http.StatusForbidden, "API access restricted to loopback (api_bind=127.0.0.1)")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// SecurityMiddleware enforces api_bind + master API key (or live dashboard session).
+func (a *Router) SecurityMiddleware(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if !a.apiBindAllowed(r) {
+			httpx.WriteJSONError(w, http.StatusForbidden, "API access restricted to loopback (api_bind=127.0.0.1)")
+			return
+		}
+
+		tok := extractKey(r)
+		if tok == "" {
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "missing X-API-Key or Bearer token")
+			return
+		}
+		masterKey := a.settings.GetAPIKey()
+		keyOK := masterKey != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(masterKey)) == 1
+		sessOK := false
+		if !keyOK && a.sessions != nil {
+			_, sessOK = a.sessions.Validate(tok)
+		}
+		if !keyOK && !sessOK {
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "invalid API key or session")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// DeprecateV1 attaches RFC 8594 / RFC 9745 deprecation headers pointing to API v2.
+func (a *Router) DeprecateV1(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Deprecation", "true")
+		w.Header().Set("Sunset", "Wed, 01 Jul 2027 00:00:00 GMT")
+		w.Header().Set("Link", `</api/v2/version>; rel="successor-version"`)
+		next(w, r)
+	}
+}
+
+func extractKey(r *http.Request) string {
+	if k := strings.TrimSpace(r.Header.Get("X-API-Key")); k != "" {
+		return k
+	}
+	if auth := r.Header.Get("Authorization"); len(auth) > 7 && strings.EqualFold(auth[:7], "Bearer ") {
+		return strings.TrimSpace(auth[7:])
+	}
+	return ""
+}
+
+func (a *Router) handleVersion(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		httpx.WriteMethodNotAllowed(w, "GET, HEAD")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, version.Get())
+}
+
+func (a *Router) handleStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		httpx.WriteMethodNotAllowed(w, "GET, HEAD")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"version":   version.Get(),
+		"public_ip": a.settings.GetPublicIP(),
+		"api_bind":  a.settings.GetAPIBind(),
+		"stats":     a.stats.GetLiveStats(),
+	})
+}
+
+func (a *Router) handleClients(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		views, err := a.clients.ListClientViews(time.Now())
+		if err != nil {
+			httpx.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"clients": views})
+	case http.MethodPost:
+		var req struct {
+			Name              string   `json:"name"`
+			Days              int      `json:"days"`
+			IP                string   `json:"ip"`
+			AllowedIPs        []string `json:"allowed_ips"`
+			TrafficLimitGB    float64  `json:"traffic_limit_gb"`
+			TrafficResetCycle string   `json:"traffic_reset_cycle"`
+			CustomPolicies    []string `json:"custom_policies"`
+			Note              string   `json:"note"`
+			SyncMode          string   `json:"sync_mode"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			httpx.WriteJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+			return
+		}
+		if req.Days < 0 || req.TrafficLimitGB < 0 {
+			httpx.WriteJSONError(w, http.StatusBadRequest, "days and traffic_limit_gb must be non-negative")
+			return
+		}
+		c, err := a.clients.ProvisionClient(service.ProvisionRequest{
+			Name:              req.Name,
+			Days:              req.Days,
+			AllowedIP:         req.IP,
+			AllowedIPs:        req.AllowedIPs,
+			TrafficLimitGB:    req.TrafficLimitGB,
+			TrafficResetCycle: req.TrafficResetCycle,
+			CustomPolicies:    req.CustomPolicies,
+			Note:              req.Note,
+			SyncMode:          req.SyncMode,
+		})
+		if err != nil {
+			httpx.WriteClientError(w, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusCreated, a.clients.ViewClient(c, time.Now()))
+	default:
+		httpx.WriteMethodNotAllowed(w, "GET, HEAD, POST")
+	}
+}
+
+func (a *Router) handleClientAction(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/clients/")
+	rest = strings.TrimSuffix(rest, "/")
+	if rest == "" {
+		http.NotFound(w, r)
+		return
+	}
+	parts := strings.Split(rest, "/")
+	id := parts[0]
+
+	if len(parts) == 2 {
+		if r.Method != http.MethodPost {
+			httpx.WriteMethodNotAllowed(w, "POST")
+			return
+		}
+		switch parts[1] {
+		case "regenerate-uuid":
+			c, err := a.clients.RegenerateUUID(id)
+			if err != nil {
+				httpx.WriteClientError(w, err)
+				return
+			}
+			httpx.WriteJSON(w, http.StatusOK, a.clients.ViewClient(c, time.Now()))
+			return
+		case "reset-traffic":
+			c, err := a.clients.ResetTraffic(id)
+			if err != nil {
+				httpx.WriteClientError(w, err)
+				return
+			}
+			httpx.WriteJSON(w, http.StatusOK, a.clients.ViewClient(c, time.Now()))
+			return
+		default:
+			http.NotFound(w, r)
+			return
+		}
+	}
+
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		c, err := a.clients.LookupByID(id)
+		if err != nil {
+			httpx.WriteClientError(w, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, a.clients.ViewClient(*c, time.Now()))
+	case http.MethodPut:
+		c, err := a.db.GetClient(id)
+		if err != nil {
+			httpx.WriteClientError(w, err)
+			return
+		}
+		var req struct {
+			Name              *string   `json:"name"`
+			DaysToAdd         *int      `json:"days_to_add"`
+			AllowedIP         *string   `json:"allowed_ip"`
+			AllowedIPs        *[]string `json:"allowed_ips"`
+			UUID              *string   `json:"uuid"`
+			Enabled           *bool     `json:"enabled"`
+			TrafficLimitGB    *float64  `json:"traffic_limit_gb"`
+			TrafficResetCycle *string   `json:"traffic_reset_cycle"`
+			CustomPolicies    *[]string `json:"custom_policies"`
+			Note              *string   `json:"note"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			httpx.WriteJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+			return
+		}
+		if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+			c.Name = strings.TrimSpace(*req.Name)
+		}
+		if req.Enabled != nil {
+			c.Enabled = *req.Enabled
+		}
+		if req.UUID != nil && strings.TrimSpace(*req.UUID) != "" {
+			c.UUID = strings.TrimSpace(*req.UUID)
+		}
+		if req.DaysToAdd != nil && *req.DaysToAdd > 0 {
+			base := time.Now()
+			if c.ExpiresAt.After(base) {
+				base = c.ExpiresAt
+			}
+			c.ExpiresAt = base.AddDate(0, 0, *req.DaysToAdd)
+		}
+		if req.TrafficLimitGB != nil {
+			if *req.TrafficLimitGB < 0 {
+				httpx.WriteJSONError(w, http.StatusBadRequest, "traffic_limit_gb cannot be negative")
+				return
+			}
+			c.TrafficLimitGB = *req.TrafficLimitGB
+		}
+		if req.TrafficResetCycle != nil {
+			cyc, cycErr := service.NormalizeTrafficCycle(*req.TrafficResetCycle)
+			if cycErr != nil {
+				httpx.WriteClientError(w, cycErr)
+				return
+			}
+			c.TrafficResetCycle = cyc
+			if cyc != "" && c.TrafficResetAnchor.IsZero() {
+				c.TrafficResetAnchor = time.Now()
+			}
+		}
+		if req.AllowedIPs != nil {
+			norm, nErr := service.NormalizeAllowedList(*req.AllowedIPs)
+			if nErr != nil {
+				httpx.WriteClientError(w, nErr)
+				return
+			}
+			c.AllowedIPs = norm
+		} else if req.AllowedIP != nil {
+			if strings.TrimSpace(*req.AllowedIP) == "" {
+				c.AllowedIPs = nil
+			} else {
+				norm, nErr := service.NormalizeAllowedEntry(*req.AllowedIP)
+				if nErr != nil {
+					httpx.WriteClientError(w, nErr)
+					return
+				}
+				c.AllowedIPs = []string{norm}
+			}
+		}
+		if req.CustomPolicies != nil {
+			c.CustomPolicies = append([]string(nil), *req.CustomPolicies...)
+		}
+		if req.Note != nil {
+			c.Note = strings.TrimSpace(*req.Note)
+		}
+		if err := a.clients.SaveAndReload(*c); err != nil {
+			httpx.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, a.clients.ViewClient(*c, time.Now()))
+	case http.MethodDelete:
+		if err := a.clients.DeleteClient(id); err != nil {
+			httpx.WriteClientError(w, err)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+	default:
+		httpx.WriteMethodNotAllowed(w, "GET, HEAD, PUT, DELETE")
+	}
+}
+
+func (a *Router) handlePolicies(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		catalog := matcher.PolicyCatalog()
+		items := make([]map[string]any, 0, len(catalog))
+		for _, meta := range catalog {
+			items = append(items, map[string]any{
+				"key":          meta.Key,
+				"name":         meta.Name,
+				"category":     meta.Category,
+				"description":  meta.Description,
+				"domain_count": meta.DomainCount,
+				"enabled":      a.matcher.IsRuleEnabled(meta.Name),
+			})
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{
+			"policies": items,
+			"catalog":  catalog,
+		})
+	case http.MethodPost:
+		var req struct {
+			Key     string `json:"key"`
+			Enabled bool   `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			httpx.WriteJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+			return
+		}
+		name, ok := matcher.PresetRuleKeys[req.Key]
+		if !ok {
+			httpx.WriteJSONError(w, http.StatusNotFound, "unknown policy key")
+			return
+		}
+		a.matcher.SetRuleEnabled(name, req.Enabled)
+		_ = a.db.SavePolicy(database.Policy{Key: req.Key, Name: name, Enabled: req.Enabled})
+		a.cache.Flush()
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"key": req.Key, "name": name, "enabled": req.Enabled})
+	default:
+		httpx.WriteMethodNotAllowed(w, "GET, HEAD, POST")
+	}
+}
+
+func (a *Router) handleFlushCache(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		httpx.WriteMethodNotAllowed(w, "POST")
+		return
+	}
+	a.cache.Flush()
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "flushed"})
+}
+
+func (a *Router) handleAPIKey(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{
+			"api_key":  a.settings.GetAPIKey(),
+			"api_bind": a.settings.GetAPIBind(),
+		})
+	case http.MethodPost:
+		if a.totpGate != nil {
+			if err := a.totpGate(r); err != nil {
+				httpx.WriteJSONError(w, http.StatusUnauthorized, err.Error())
+				return
+			}
+		}
+		newKey, err := crypto.GenerateAPIKey()
+		if err != nil {
+			httpx.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if err := a.settings.UpdateAndPersist(a.db, func(s *database.ServerSettings) {
+			s.APIKey = newKey
+		}); err != nil {
+			httpx.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]string{"api_key": newKey})
+	default:
+		httpx.WriteMethodNotAllowed(w, "GET, HEAD, POST")
+	}
+}
+
+func (a *Router) handleRestart(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		httpx.WriteMethodNotAllowed(w, "POST")
+		return
+	}
+	a.cache.Flush()
+	httpx.WriteJSON(w, http.StatusOK, map[string]string{
+		"status": "cache_flushed_and_reloaded",
+	})
+}
+
+func (a *Router) handleOpenAPIJSON(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		httpx.WriteMethodNotAllowed(w, "GET, HEAD")
+		return
+	}
+	base := "/" + a.settings.GetAdminPath()
+	spec := map[string]any{
+		"openapi": "3.0.3",
+		"info": map[string]any{
+			"title":   "PowerGamesDNS REST API",
+			"version": version.Short(),
+		},
+		"servers": []map[string]string{{"url": base}},
+		"paths": map[string]any{
+			"/api/v2/version":                    map[string]any{"get": map[string]any{"summary": "Get daemon version"}},
+			"/api/v2/status":                     map[string]any{"get": map[string]any{"summary": "Get live stats & telemetry"}},
+			"/api/v2/clients":                    map[string]any{"get": map[string]any{"summary": "List subscribers (cursor paginated)"}, "post": map[string]any{"summary": "Create subscriber"}},
+			"/api/v2/clients/{id}":               map[string]any{"get": map[string]any{"summary": "Get subscriber"}, "patch": map[string]any{"summary": "Update subscriber"}, "delete": map[string]any{"summary": "Delete subscriber"}},
+			"/api/v2/clients/{id}/actions/{act}": map[string]any{"post": map[string]any{"summary": "reset-traffic | regenerate-uuid | regenerate-secret"}},
+			"/api/v2/policies":                   map[string]any{"get": map[string]any{"summary": "List policy presets"}, "post": map[string]any{"summary": "Toggle policy preset"}},
+			"/api/v2/cache/flush":                map[string]any{"post": map[string]any{"summary": "Flush DNS cache"}},
+			"/api/v2/backup":                     map[string]any{"get": map[string]any{"summary": "Export encrypted .pgdnsbak backup"}},
+			"/api/v2/backup/restore":             map[string]any{"post": map[string]any{"summary": "Restore encrypted .pgdnsbak backup"}},
+			"/api/v2/update/check":               map[string]any{"get": map[string]any{"summary": "Check GitHub Releases for updates"}},
+		},
+	}
+	httpx.WriteJSON(w, http.StatusOK, spec)
+}
+
+func (a *Router) handleDocs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		httpx.WriteMethodNotAllowed(w, "GET, HEAD")
+		return
+	}
+	base := "/" + a.settings.GetAdminPath()
+	html := fmt.Sprintf(`<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PowerGamesDNS API Explorer</title>
+<style>
+body{margin:0;background:#070b14;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;padding:24px}
+.wrap{max-width:980px;margin:0 auto}
+.card{background:#0f172a;border:1px solid #1e293b;border-radius:14px;padding:18px;margin-bottom:16px}
+h1{margin:0 0 8px;color:#00f0ff}
+input,select,textarea,button{background:#0b1220;color:#fff;border:1px solid #334155;border-radius:8px;padding:8px 12px;font-size:.9rem}
+button{background:#00d2ff;color:#04101f;font-weight:700;cursor:pointer;border:none}
+pre{background:#040812;border:1px solid #1e293b;border-radius:10px;padding:12px;overflow:auto;color:#7df9ff}
+.ep{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+</style></head><body><div class="wrap">
+<div class="card"><h1>⚡ PowerGamesDNS API Explorer (v2)</h1>
+<p>Base URL: <code>%s</code> • <a style="color:#38bdf8" href="%s/api/v1/openapi.json">OpenAPI 3.0.3 JSON</a></p>
+<div class="ep"><input id="apikey" type="password" placeholder="Master X-API-Key (pgdns_live_...)" style="min-width:300px">
+<select id="method"><option>GET</option><option>POST</option><option>PATCH</option><option>DELETE</option></select>
+<input id="path" value="/api/v2/status" style="min-width:280px">
+<button onclick="sendReq()">Send</button></div>
+<textarea id="body" rows="4" style="width:100%%" placeholder='{"name":"Player1","days":30}'></textarea>
+<pre id="out">Response will appear here...</pre></div></div>
+<script>
+async function sendReq(){
+  var k=document.getElementById('apikey').value, m=document.getElementById('method').value, p=document.getElementById('path').value, b=document.getElementById('body').value;
+  var opts={method:m,headers:{'X-API-Key':k}};
+  if(m!=='GET'&&m!=='HEAD'&&b.trim()){opts.headers['Content-Type']='application/json';opts.body=b;}
+  var r=await fetch('%s'+p,opts);
+  document.getElementById('out').textContent='HTTP '+r.status+'\n\n'+(await r.text());
+}
+</script></body></html>`, base, base, base)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write([]byte(html))
+	}
+}

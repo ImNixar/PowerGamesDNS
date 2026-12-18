@@ -1,0 +1,31 @@
+# Binaries & build outputs
+/bin/
+/dist/
+/build/
+*.exe
+*.out
+*.test
+/powergamesdns
+/pgdns
+
+# Runtime secrets & data (NEVER commit)
+*.db
+*.db.bak
+*.db.compacting
+master.key
+master.key.bak
+*.pem
+*.crt
+*.key
+*.pgdnsbak
+config.json
+data/
+certs/
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+__pycache__/
+*.pyc

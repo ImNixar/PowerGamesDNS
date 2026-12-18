@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PowerGamesDNS — Control Panel</title>
+<link rel="stylesheet" href="__PGDNS_ADMIN_BASE__/css/style.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <h1>⚡ PowerGamesDNS</h1>
+      <small id="ver-badge">Loading...</small>
+    </div>
+    <button class="nav-btn active" data-tab="dashboard">📊 Overview</button>
+    <button class="nav-btn" data-tab="clients">👥 Subscribers</button>
+    <button class="nav-btn" data-tab="policy">🎮 Smart Policies</button>
+    <button class="nav-btn" data-tab="stream">📡 Live Queries</button>
+    <button class="nav-btn" data-tab="api">🔌 Developer API</button>
+    <button class="nav-btn" data-tab="settings">⚙️ Settings &amp; SSL</button>
+    <button class="nav-btn" data-tab="connect">🧭 Connect Guide</button>
+    <div class="sidebar-foot">
+      <button class="btn btn-sm" id="lang-btn">🌐 FA / EN</button>
+      <button class="btn btn-sm btn-danger" id="logout-btn">Sign Out</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <div id="weak-pwd-banner" class="alert alert-warn" style="display:none">
+      Your admin password does not meet strength requirements. Please change it in <strong>Settings &amp; SSL</strong>.
+    </div>
+
+    <!-- TAB: OVERVIEW -->
+    <section class="tab-panel active" id="tab-dashboard">
+      <div class="topbar">
+        <h2>Live Engine Telemetry</h2>
+        <div class="row">
+          <button class="btn" id="diag-btn">🩺 Run Diagnostics</button>
+          <button class="btn" id="bench-btn">⚡ Benchmark Upstreams</button>
+          <button class="btn" id="flush-btn">🧹 Flush Cache</button>
+        </div>
+      </div>
+
+      <div class="grid-4">
+        <div class="card"><div class="stat-label">DNS QPS</div><div class="stat-val" id="m-qps">0</div><div class="stat-sub" id="m-total">0 total</div></div>
+        <div class="card"><div class="stat-label">Cache Hit Rate</div><div class="stat-val" id="m-hit">0%</div><div class="stat-sub" id="m-cache-sz">0 entries</div></div>
+        <div class="card"><div class="stat-label">Active SNI Relays</div><div class="stat-val" id="m-relays">0</div><div class="stat-sub" id="m-bw">0 KB/s</div></div>
+        <div class="card"><div class="stat-label">Latency (P50 / P95)</div><div class="stat-val" id="m-lat">0 / 0 ms</div><div class="stat-sub" id="m-sys">CPU --% • RAM -- MB</div></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3>Rolling QPS (60s)</h3>
+          <canvas id="qps-canvas" width="600" height="180"></canvas>
+        </div>
+        <div class="card">
+          <h3>Multi-Protocol Upstream Health</h3>
+          <table>
+            <thead><tr><th>Upstream</th><th>Proto</th><th>RTT</th><th>Hits / Err</th><th>State</th></tr></thead>
+            <tbody id="upstream-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div id="diag-out"></div>
+    </section>
+
+    <!-- TAB: CLIENTS -->
+    <section class="tab-panel" id="tab-clients">
+      <div class="topbar">
+        <h2>Subscriber Management</h2>
+        <div class="row">
+          <label class="row" style="font-size:.86rem"><input type="checkbox" id="allow-all-chk"> Allow All (Disable Whitelist)</label>
+          <button class="btn btn-primary" id="open-add-client">+ Add Subscriber</button>
+        </div>
+      </div>
+      <div class="card" style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Name</th><th>Allowed IP / CIDR</th><th>Quota</th><th>Expires</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody id="clients-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB: POLICIES -->
+    <section class="tab-panel" id="tab-policy">
+      <div class="topbar">
+        <h2>Smart Policy Presets &amp; Custom Rules</h2>
+        <button class="btn btn-primary" id="save-custom-rules">Save Custom Lists</button>
+      </div>
+      <div class="card">
+        <h3>Built-In Categories</h3>
+        <div class="policy-grid" id="policy-grid"></div>
+      </div>
+      <div class="grid-2">
+        <div class="card"><h3>Custom Proxied Domains (one per line)</h3><textarea id="r-proxied" rows="6"></textarea></div>
+        <div class="card"><h3>Custom Direct Domains (one per line)</h3><textarea id="r-direct" rows="6"></textarea></div>
+        <div class="card"><h3>Custom Blocked Domains (one per line)</h3><textarea id="r-blocked" rows="6"></textarea></div>
+        <div class="card"><h3>Custom A/AAAA Overrides (domain=ip per line)</h3><textarea id="r-records" rows="6" placeholder="game.local=10.0.0.5"></textarea></div>
+      </div>
+    </section>
+
+    <!-- TAB: LIVE STREAM -->
+    <section class="tab-panel" id="tab-stream">
+      <div class="topbar">
+        <h2>Real-Time DNS Query Stream</h2>
+        <div class="row">
+          <input id="stream-filter" placeholder="Filter domain / IP / action...">
+          <button class="btn" id="stream-toggle">Pause</button>
+        </div>
+      </div>
+      <div class="card" style="overflow-x:auto">
+        <table>
+          <thead><tr><th>Time</th><th>Client</th><th>Proto</th><th>Domain</th><th>Rule</th><th>Action</th><th>RTT</th></tr></thead>
+          <tbody id="stream-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB: API -->
+    <section class="tab-panel" id="tab-api">
+      <div class="topbar"><h2>Developer REST API (v2)</h2></div>
+      <div class="card">
+        <div class="row" style="justify-content:space-between">
+          <div>
+            <div><strong>Master API Key:</strong> <code id="api-key-val">••••••••</code></div>
+            <div class="stat-sub">API Bind: <code id="api-bind-val">127.0.0.1</code></div>
+          </div>
+          <div class="row">
+            <button class="btn" id="toggle-key-btn">Reveal / Copy</button>
+            <button class="btn" id="open-swagger-btn">Open Interactive Explorer</button>
+          </div>
+        </div>
+        <pre id="api-snippet" style="margin-top:14px;background:#060a14;padding:12px;border-radius:10px;overflow:auto"></pre>
+      </div>
+    </section>
+
+    <!-- TAB: SETTINGS & SSL -->
+    <section class="tab-panel" id="tab-settings">
+      <div class="topbar"><h2>Settings, Security, Backup &amp; Updates</h2></div>
+      <div class="grid-2">
+        <div class="card">
+          <h3>Server &amp; Exposure</h3>
+          <div class="form-grid">
+            <label>Public IP <input id="s-pubip"></label>
+            <label>API Bind <select id="s-apibind"><option value="127.0.0.1">127.0.0.1 (Loopback Only)</option><option value="0.0.0.0">0.0.0.0 (Public)</option></select></label>
+            <label>Session Idle Timeout (min) <input id="s-idle" type="number" min="5" max="1440"></label>
+            <button class="btn btn-primary" id="save-server-settings">Save Server Settings</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Let's Encrypt ACME (In-Process HTTP-01)</h3>
+          <div class="form-grid">
+            <label>Domain <input id="tls-domain" placeholder="dns.example.com"></label>
+            <label>Email <input id="tls-email" placeholder="you@example.com"></label>
+            <label>Purpose <select id="tls-purpose"><option value="panel">Panel &amp; DoH</option><option value="dot">Dedicated DoT</option><option value="subscription">Dedicated Portal</option></select></label>
+            <button class="btn btn-primary" id="issue-tls-btn">Issue / Renew Certificate</button>
+            <div id="acme-status" class="stat-sub">Idle</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Admin Password &amp; 2FA (TOTP)</h3>
+          <div class="form-grid">
+            <input id="pw-cur" type="password" placeholder="Current password">
+            <input id="pw-new" type="password" placeholder="New strong password (min 10 chars)">
+            <input id="pw-totp" placeholder="2FA code (if enabled)">
+            <button class="btn btn-primary" id="save-pwd-btn">Update Password</button>
+            <hr style="border-color:var(--border);width:100%">
+            <div id="tfa-state" class="stat-sub">2FA Status: checking...</div>
+            <div class="row">
+              <button class="btn btn-sm" id="tfa-setup-btn">Setup 2FA</button>
+              <button class="btn btn-sm btn-danger" id="tfa-disable-btn">Disable 2FA</button>
+            </div>
+            <div id="tfa-enroll-box" style="display:none">
+              <div class="stat-sub">Secret: <code id="tfa-secret"></code></div>
+              <input id="tfa-confirm-code" placeholder="Enter 6-digit code to activate" style="margin-top:6px;width:100%">
+              <button class="btn btn-primary btn-sm" id="tfa-enable-btn" style="margin-top:6px">Confirm &amp; Enable</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Encrypted Backup, Restore &amp; Updates</h3>
+          <div class="form-grid">
+            <button class="btn btn-primary" id="backup-export-btn">⬇ Download Encrypted Backup (.pgdnsbak)</button>
+            <label class="stat-sub">Restore from .pgdnsbak: <input type="file" id="backup-file" accept=".pgdnsbak"></label>
+            <button class="btn" id="backup-restore-btn">⬆ Upload &amp; Restore Backup</button>
+            <hr style="border-color:var(--border);width:100%">
+            <button class="btn" id="check-update-btn">🔄 Check GitHub Releases (ImNixar/PowerGamesDNS)</button>
+            <div id="update-status" class="stat-sub"></div>
+            <hr style="border-color:var(--border);width:100%">
+            <button class="btn btn-danger btn-sm" id="rotate-admin-path-btn">Rotate Hidden Admin Path</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB: CONNECT -->
+    <section class="tab-panel" id="tab-connect">
+      <div class="topbar"><h2>Operator Connection Info</h2></div>
+      <div class="card">
+        <p>Primary IPv4 DNS: <code id="c-ip"></code></p>
+        <p>DoH Endpoint: <code id="c-doh"></code></p>
+        <p>DoT Hostname: <code id="c-dot"></code></p>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ADD CLIENT MODAL -->
+<div class="modal-backdrop" id="add-client-modal">
+  <div class="modal">
+    <h3>Add New Subscriber</h3>
+    <div class="form-grid">
+      <input id="nc-name" placeholder="Display Name (e.g. Ali-PS5)">
+      <input id="nc-ips" placeholder="Allowed IPs / CIDRs (comma-separated, optional)">
+      <input id="nc-days" type="number" value="30" min="0" placeholder="Duration in days (0 = lifetime)">
+      <input id="nc-quota" type="number" value="0" min="0" step="0.5" placeholder="Traffic limit GB (0 = unlimited)">
+      <select id="nc-cycle"><option value="">No Cycle Reset</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select>
+      <select id="nc-sync"><option value="secret">Secret-Protected IP Sync (Reseller Safe)</option><option value="one_tap">1-Tap Browser IP Sync (Personal Easy)</option></select>
+      <input id="nc-note" placeholder="Operator note (optional)">
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn" id="close-add-client">Cancel</button>
+        <button class="btn btn-primary" id="submit-add-client">Create Subscriber</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- CLIENT CARD MODAL -->
+<div class="modal-backdrop" id="card-modal">
+  <div class="modal">
+    <h3>Provisioning &amp; Telegram Card</h3>
+    <textarea id="card-text" rows="10" readonly></textarea>
+    <div class="row" style="justify-content:flex-end;margin-top:10px">
+      <button class="btn" onclick="document.getElementById('card-modal').classList.remove('open')">Close</button>
+      <button class="btn btn-primary" id="copy-card-btn">Copy Card</button>
+    </div>
+  </div>
+</div>
+
+<script src="__PGDNS_ADMIN_BASE__/js/app.js"></script>
+</body>
+</html>

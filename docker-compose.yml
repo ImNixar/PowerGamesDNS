@@ -1,0 +1,23 @@
+services:
+  powergamesdns:
+    build: .
+    image: powergamesdns:local
+    container_name: powergamesdns
+    restart: always
+    network_mode: "host"
+    volumes:
+      - ./data:/app/data
+      - ./certs:/app/certs
+    environment:
+      - TZ=UTC
+      - PGDNS_HEALTH_PORT=8080
+    ulimits:
+      nofile:
+        soft: 65535
+        hard: 65535
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    stop_grace_period: 10s
