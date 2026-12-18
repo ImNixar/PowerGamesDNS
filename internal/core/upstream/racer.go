@@ -195,6 +195,15 @@ func (p *UpstreamPool) ListUpstreams() []string {
 	return out
 }
 
+// ValidateUpstream reports whether raw is a supported UDP/TCP/DoT/DoH upstream address.
+func ValidateUpstream(raw string) (string, bool) {
+	t, ok := parseUpstreamTarget(raw)
+	if !ok {
+		return "", false
+	}
+	return t.raw, true
+}
+
 func normalizeUpstreams(rawList []string) []upstreamTarget {
 	seen := make(map[string]struct{})
 	var out []upstreamTarget

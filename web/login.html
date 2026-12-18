@@ -1,39 +1,47 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PowerGamesDNS — Sign In</title>
+<title>PowerGamesDNS — Operator Sign In</title>
 <style>
+  :root{--bg:#040812;--card:rgba(13,20,38,.94);--border:#1e2b45;--fg:#e2e8f0;--muted:#8fa3c4;--accent:#00f0ff;--btn1:#00d2ff;--btn2:#3a7bd5}
   *{box-sizing:border-box}
-  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at top,#0e1b35 0%,#050811 65%);color:#e2e8f0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px}
-  .card{width:100%;max-width:400px;background:rgba(15,23,42,.92);border:1px solid #1e293b;border-radius:18px;padding:28px;box-shadow:0 16px 50px rgba(0,0,0,.5)}
-  h1{margin:0 0 6px;font-size:1.35rem;color:#00f0ff;letter-spacing:.03em}
-  p{margin:0 0 20px;font-size:.88rem;color:#94a3b8}
-  label{display:block;font-size:.8rem;color:#94a3b8;margin-bottom:6px}
-  input{width:100%;background:#090f1d;border:1px solid #334155;color:#fff;padding:11px 12px;border-radius:10px;font-size:.95rem;margin-bottom:14px;outline:none}
-  input:focus{border-color:#00f0ff}
-  button{width:100%;padding:12px;border:none;border-radius:10px;background:linear-gradient(135deg,#00d2ff,#3a7bd5);color:#04101f;font-weight:700;font-size:.95rem;cursor:pointer}
-  button:hover{filter:brightness(1.08)}
-  .err{display:none;background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.4);color:#fca5a5;padding:10px;border-radius:10px;font-size:.85rem;margin-bottom:14px}
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 20% 0%,#0f2347 0%,var(--bg) 60%);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:20px}
+  .card{width:100%;max-width:420px;background:var(--card);border:1px solid var(--border);border-radius:18px;padding:30px;box-shadow:0 24px 60px rgba(0,0,0,.55)}
+  .top{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+  h1{margin:0;font-size:1.35rem;color:var(--accent);letter-spacing:.02em;display:flex;align-items:center;gap:8px}
+  .lang-btn{background:#0b1220;border:1px solid #2b3a59;color:#cbd5e1;border-radius:8px;padding:5px 10px;font-size:.78rem;cursor:pointer;font-weight:600}
+  .lang-btn:hover{border-color:var(--accent);color:var(--accent)}
+  p{margin:0 0 22px;font-size:.88rem;color:var(--muted)}
+  label{display:block;font-size:.8rem;color:var(--muted);margin-bottom:6px;font-weight:600}
+  input{width:100%;background:#080e1c;border:1px solid #2c3c5c;color:#fff;padding:11px 13px;border-radius:10px;font-size:.95rem;margin-bottom:14px;outline:none;transition:border-color .15s}
+  input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(0,240,255,.1)}
+  .submit-btn{width:100%;padding:12px;border:none;border-radius:10px;background:linear-gradient(135deg,var(--btn1),var(--btn2));color:#04101f;font-weight:700;font-size:.95rem;cursor:pointer;transition:.15s}
+  .submit-btn:hover{filter:brightness(1.08)}
+  .submit-btn:disabled{opacity:.6;cursor:not-allowed}
+  .err{display:none;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.42);color:#fca5a5;padding:10px 12px;border-radius:10px;font-size:.85rem;margin-bottom:14px;line-height:1.4}
   .hidden{display:none}
 </style>
 </head>
 <body>
 <div class="card">
-  <h1>⚡ PowerGamesDNS</h1>
-  <p>Operator Control Panel</p>
+  <div class="top">
+    <h1>⚡ PowerGamesDNS</h1>
+    <button type="button" class="lang-btn" id="lang-toggle">FA / EN</button>
+  </div>
+  <p id="sub-title">Operator Control Panel</p>
   <div class="err" id="err"></div>
   <form id="login-form">
-    <label for="u">Username</label>
+    <label for="u" id="lbl-user">Username</label>
     <input id="u" type="text" autocomplete="username" value="admin" required>
-    <label for="p">Password</label>
+    <label for="p" id="lbl-pass">Password</label>
     <input id="p" type="password" autocomplete="current-password" required>
     <div id="totp-wrap" class="hidden">
-      <label for="c">Two-Factor Code (6 digits)</label>
+      <label for="c" id="lbl-totp">Two-Factor Code (6 digits)</label>
       <input id="c" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="123456">
     </div>
-    <button type="submit" id="btn">Sign In</button>
+    <button type="submit" class="submit-btn" id="btn">Sign In</button>
   </form>
 </div>
 <script>
@@ -43,12 +51,37 @@
     var m=location.pathname.match(/^(\/[0-9a-f]{16})(?=\/|$)/);
     BASE=m?m[1]:'';
   }
+  var dict={
+    en:{sub:'Operator Control Panel',user:'Username',pass:'Password',totp:'Two-Factor Code (6 digits)',btn:'Sign In',signing:'Signing in...',net:'Network error — check connectivity'},
+    fa:{sub:'پنل مدیریت PowerGamesDNS',user:'نام کاربری',pass:'رمز عبور',totp:'کد تایید دو مرحله‌ای (۶ رقم)',btn:'ورود به پنل',signing:'در حال بررسی...',net:'خطای شبکه — اتصال را بررسی کنید'}
+  };
+  var lang=localStorage.getItem('pgdns_lang')==='fa'?'fa':'en';
+  function applyLang(){
+    var d=dict[lang];
+    document.documentElement.lang=lang;
+    document.documentElement.dir=(lang==='fa'?'rtl':'ltr');
+    document.getElementById('sub-title').textContent=d.sub;
+    document.getElementById('lbl-user').textContent=d.user;
+    document.getElementById('lbl-pass').textContent=d.pass;
+    document.getElementById('lbl-totp').textContent=d.totp;
+    document.getElementById('btn').textContent=d.btn;
+  }
+  applyLang();
+  document.getElementById('lang-toggle').addEventListener('click',function(){
+    lang=(lang==='en'?'fa':'en');
+    localStorage.setItem('pgdns_lang',lang);
+    applyLang();
+  });
+
   var form=document.getElementById('login-form');
   var errEl=document.getElementById('err');
   var totpWrap=document.getElementById('totp-wrap');
+  var btn=document.getElementById('btn');
   form.addEventListener('submit',async function(e){
     e.preventDefault();
     errEl.style.display='none';
+    btn.disabled=true;
+    btn.textContent=dict[lang].signing;
     var body={
       username:document.getElementById('u').value.trim(),
       password:document.getElementById('p').value,
@@ -66,8 +99,14 @@
           totpWrap.classList.remove('hidden');
           document.getElementById('c').focus();
         }
-        errEl.textContent=data.error||'Authentication failed';
+        var msg=data.error||'Authentication failed';
+        if(data.retry_after_seconds){
+          msg+=' ('+data.retry_after_seconds+'s)';
+        }
+        errEl.textContent=msg;
         errEl.style.display='block';
+        btn.disabled=false;
+        btn.textContent=dict[lang].btn;
         return;
       }
       localStorage.setItem('pgdns_session',data.token);
@@ -78,8 +117,10 @@
       }
       location.href=BASE+'/dash/';
     }catch(ex){
-      errEl.textContent='Network error';
+      errEl.textContent=dict[lang].net;
       errEl.style.display='block';
+      btn.disabled=false;
+      btn.textContent=dict[lang].btn;
     }
   });
 })();

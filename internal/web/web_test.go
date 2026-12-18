@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,17 +18,25 @@ import (
 	"github.com/ImNixar/PowerGamesDNS/internal/crypto"
 	"github.com/ImNixar/PowerGamesDNS/internal/database"
 	"github.com/ImNixar/PowerGamesDNS/internal/service"
+	webassets "github.com/ImNixar/PowerGamesDNS/web"
 )
 
-func TestHiddenAdminLoginTOTPAndPortal(t *testing.T) {
+func newTestWebServer(t *testing.T) (*WebServer, string, string, *database.AuthSettings) {
+	t.Helper()
 	dir := t.TempDir()
-	key, _, _ := crypto.LoadOrGenerateMasterKey(filepath.Join(dir, "master.key"))
-	cipher, _ := crypto.NewCipher(key)
+	key, _, err := crypto.LoadOrGenerateMasterKey(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cipher, err := crypto.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
 	db, err := database.Create(filepath.Join(dir, "data.db"), cipher)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 
 	hash, _ := crypto.HashPassword("StrongP@ssword123!")
 	apiKey, _ := crypto.GenerateAPIKey()
@@ -48,15 +58,18 @@ func TestHiddenAdminLoginTOTPAndPortal(t *testing.T) {
 	subSet, _ := database.EnsureSubscriptionDefaults(db, srvSet, tlsSet)
 	authSet := &database.AuthSettings{}
 
-	cs, _ := service.NewClientService(db, false)
+	cs, err := service.NewClientService(db, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	c := cache.NewCache(100, 60, 3600)
-	defer c.Close()
+	t.Cleanup(c.Close)
 	m := matcher.NewMatcher()
 	pool := upstream.NewUpstreamPool([]string{"1.1.1.1:53"}, time.Second, "hedged", 40*time.Millisecond, "")
 	stats := service.NewStatsService(c, pool, nil, nil)
-	defer stats.Close()
+	t.Cleanup(stats.Close)
 	sess := service.NewSessionManager(24 * time.Hour)
-	defer sess.Close()
+	t.Cleanup(sess.Close)
 
 	ws := NewWebServer(WebDeps{
 		DB:           db,
@@ -75,10 +88,53 @@ func TestHiddenAdminLoginTOTPAndPortal(t *testing.T) {
 		BenchRunner:  service.NewBenchmarkRunner(pool),
 		CertDir:      filepath.Join(dir, "certs"),
 	})
+	return ws, adminPath, apiKey, authSet
+}
 
+func TestFrontendDOMIDsAndNoNativeDialogs(t *testing.T) {
+	htmlBytes, err := webassets.StaticFS.ReadFile("index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsBytes, err := webassets.StaticFS.ReadFile("js/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i18nBytes, err := webassets.StaticFS.ReadFile("js/i18n.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	htmlStr := string(htmlBytes)
+	jsStr := string(jsBytes)
+
+	if len(i18nBytes) == 0 {
+		t.Fatal("i18n.js must not be empty")
+	}
+	for _, banned := range []string{"alert(", "confirm(", "prompt("} {
+		if strings.Contains(jsStr, banned) {
+			t.Fatalf("app.js must not use native %s dialogs", banned)
+		}
+	}
+
+	re := regexp.MustCompile(`document\.getElementById\('([^']+)'\)`)
+	matches := re.FindAllStringSubmatch(jsStr, -1)
+	if len(matches) < 20 {
+		t.Fatalf("expected many getElementById references, got %d", len(matches))
+	}
+	for _, m := range matches {
+		id := m[1]
+		if !strings.Contains(htmlStr, `id="`+id+`"`) {
+			t.Fatalf("app.js references missing HTML element id=%q", id)
+		}
+	}
+}
+
+func TestHiddenAdminLoginTOTPAndPortal(t *testing.T) {
+	ws, adminPath, apiKey, authSet := newTestWebServer(t)
 	h := ws.BuildHandler()
 
-	// 1. Root serves landing page, unprefixed /api/stats returns 404
+	// Root landing & unprefixed 404
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("POWERGAMESDNS")) {
@@ -90,9 +146,8 @@ func TestHiddenAdminLoginTOTPAndPortal(t *testing.T) {
 		t.Fatalf("expected 404 on unprefixed /api/stats, got %d", rec.Code)
 	}
 
-	// 2. Login succeeds and returns session token
-	body := bytes.NewBufferString(`{"username":"admin","password":"StrongP@ssword123!"}`)
-	req := httptest.NewRequest(http.MethodPost, "/"+adminPath+"/api/auth/login", body)
+	// Login
+	req := httptest.NewRequest(http.MethodPost, "/"+adminPath+"/api/auth/login", bytes.NewBufferString(`{"username":"admin","password":"StrongP@ssword123!"}`))
 	req.RemoteAddr = "127.0.0.1:5555"
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -107,7 +162,7 @@ func TestHiddenAdminLoginTOTPAndPortal(t *testing.T) {
 		t.Fatal("missing session token")
 	}
 
-	// 3. Master API key cannot access dashboard-only /api/stats, but CAN access /api/v2/clients
+	// Master key rejected on dashboard routes, accepted on API v2
 	req = httptest.NewRequest(http.MethodGet, "/"+adminPath+"/api/stats", nil)
 	req.Header.Set("X-API-Key", apiKey)
 	req.RemoteAddr = "127.0.0.1:5555"
@@ -126,16 +181,16 @@ func TestHiddenAdminLoginTOTPAndPortal(t *testing.T) {
 		t.Fatalf("master API key should access /api/v2/clients, got %d", rec.Code)
 	}
 
-	// 4. TOTP validation helper
+	// TOTP setup & confirm
 	sec, _ := auth.GenerateTOTPSecret()
-	_ = authSet.SetTOTPPending(db, sec)
-	_ = authSet.ConfirmTOTP(db, time.Now())
+	_ = authSet.SetTOTPPending(ws.db, sec)
+	_ = authSet.ConfirmTOTP(ws.db, time.Now())
 	if authSet.GetTOTPSecret() != sec {
 		t.Fatal("expected confirmed TOTP secret")
 	}
 
-	// 5. Subscriber Portal + .mobileconfig
-	sub, err := cs.ProvisionClient(service.ProvisionRequest{Name: "Player1", Days: 10})
+	// Portal + mobileconfig
+	sub, err := ws.clients.ProvisionClient(service.ProvisionRequest{Name: "Player1", Days: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,5 +198,108 @@ func TestHiddenAdminLoginTOTPAndPortal(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sub/"+sub.Token+"/profile.mobileconfig", nil))
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("com.apple.dnsSettings.managed")) {
 		t.Fatalf("expected .mobileconfig 200, got %d", rec.Code)
+	}
+}
+
+func TestDashboardFullWorkflow(t *testing.T) {
+	ws, adminPath, _, _ := newTestWebServer(t)
+	h := ws.BuildHandler()
+
+	doAuth := func(method, path string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, "/"+adminPath+path, bytes.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:5555"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// Sign in
+	loginRec := doAuth(http.MethodPost, "/api/auth/login", []byte(`{"username":"admin","password":"StrongP@ssword123!"}`))
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	var lr struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &lr)
+
+	call := func(method, path string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, "/"+adminPath+path, bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+lr.Token)
+		req.RemoteAddr = "127.0.0.1:5555"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Served SPA index & static assets have replaced __PGDNS_ADMIN_BASE__
+	if rec := call(http.MethodGet, "/dash/", nil); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "__PGDNS_ADMIN_BASE__") {
+		t.Fatalf("index.html failed token replacement: code=%d", rec.Code)
+	}
+	if rec := call(http.MethodGet, "/js/i18n.js", nil); rec.Code != http.StatusOK {
+		t.Fatalf("i18n.js failed: %d", rec.Code)
+	}
+	if rec := call(http.MethodGet, "/js/app.js", nil); rec.Code != http.StatusOK {
+		t.Fatalf("app.js failed: %d", rec.Code)
+	}
+
+	// 2. Policy toggle + custom rules preserves overrides!
+	if rec := call(http.MethodPost, "/api/policies", []byte(`{"key":"enable_downloads","enabled":true}`)); rec.Code != http.StatusOK {
+		t.Fatalf("policy toggle failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(http.MethodPost, "/api/config/rules", []byte(`{"custom_proxied":["custom.gg"]}`)); rec.Code != http.StatusOK {
+		t.Fatalf("save custom rules failed: %d %s", rec.Code, rec.Body.String())
+	}
+	if !ws.matcher.IsRuleEnabled(matcher.RuleDownloads) {
+		t.Fatal("saving custom_proxied should not erase policy toggle override")
+	}
+
+	// 3. Upstreams validation & CRUD
+	if rec := call(http.MethodPost, "/api/upstreams/add", []byte(`{"address":"not a valid host!"}`)); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid upstream, got %d", rec.Code)
+	}
+	if rec := call(http.MethodPost, "/api/upstreams/add", []byte(`{"address":"https://dns.google/dns-query"}`)); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on DoH upstream add, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := call(http.MethodPost, "/api/upstreams/delete", []byte(`{"address":"https://dns.google/dns-query"}`)); rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on upstream delete, got %d", rec.Code)
+	}
+
+	// 4. Client Add + Edit + Rotate Secret + Backup Export/Restore
+	addRec := call(http.MethodPost, "/api/clients/add", []byte(`{"name":"TestPlayer","days":15,"allowed_ips":["198.51.100.1"],"sync_mode":"secret"}`))
+	if addRec.Code != http.StatusCreated {
+		t.Fatalf("add client failed: %d %s", addRec.Code, addRec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(addRec.Body.Bytes(), &created)
+
+	editRec := call(http.MethodPut, "/api/clients/"+created.ID, []byte(`{"name":"UpdatedPlayer","allowed_ips":["198.51.100.0/24"],"sync_mode":"one_tap","custom_records":{"lan.box":"10.0.0.9"}}`))
+	if editRec.Code != http.StatusOK {
+		t.Fatalf("edit client failed: %d %s", editRec.Code, editRec.Body.String())
+	}
+	if rec := call(http.MethodPost, "/api/clients/"+created.ID+"/regenerate-register-secret", nil); rec.Code != http.StatusOK {
+		t.Fatalf("rotate secret failed: %d", rec.Code)
+	}
+
+	bakRec := call(http.MethodGet, "/api/backup/export", nil)
+	if bakRec.Code != http.StatusOK || bakRec.Body.Len() == 0 {
+		t.Fatalf("backup export failed: %d", bakRec.Code)
+	}
+	if rec := call(http.MethodPost, "/api/backup/restore", bakRec.Body.Bytes()); rec.Code != http.StatusOK {
+		t.Fatalf("backup restore failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Subscription settings
+	if rec := call(http.MethodPost, "/api/settings/subscription", []byte(`{"enabled":true,"title":"My Portal","port":0,"default_sync_mode":"one_tap"}`)); rec.Code != http.StatusOK {
+		t.Fatalf("subscription settings failed: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 6. SSE ticket
+	if rec := call(http.MethodPost, "/api/auth/sse-ticket", nil); rec.Code != http.StatusOK {
+		t.Fatalf("sse-ticket failed: %d", rec.Code)
 	}
 }

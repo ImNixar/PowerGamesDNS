@@ -474,43 +474,43 @@ h1{margin:0 0 10px;font-size:1.3rem;color:#38bdf8}p{margin:0;color:#94a3b8;line-
 </head><body><div class="box"><h1>{{.Title}}</h1><p>{{.Message}}</p></div></body></html>`
 
 const portalHTML = `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Title}} — {{.ClientName}}</title>
 <style>
-:root{--bg:#060a14;--card:#0f172a;--border:#1e293b;--fg:#e2e8f0;--muted:#94a3b8;--accent:#00f0ff;--ok:#10b981;--bad:#ef4444;--warn:#f59e0b}
+:root{--bg:#050811;--card:#0e1629;--sub:#091020;--border:#1d2b45;--fg:#e2e8f0;--muted:#8fa3c4;--accent:#00f0ff;--ok:#10b981;--bad:#ef4444;--warn:#f59e0b}
 *{box-sizing:border-box}
-body{margin:0;background:radial-gradient(circle at top,#0f1d36 0%,var(--bg) 55%);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;min-height:100vh;padding:20px}
-.container{max-width:920px;margin:0 auto;display:grid;gap:16px}
-.card{background:rgba(15,23,42,.92);border:1px solid var(--border);border-radius:16px;padding:20px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
-.row{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
-.badge{padding:4px 12px;border-radius:999px;font-size:.8rem;font-weight:700;text-transform:uppercase}
-.badge.ok{background:rgba(16,185,129,.15);color:var(--ok);border:1px solid rgba(16,185,129,.35)}
-.badge.bad{background:rgba(239,68,68,.15);color:var(--bad);border:1px solid rgba(239,68,68,.35)}
-.badge.warn{background:rgba(245,158,11,.15);color:var(--warn);border:1px solid rgba(245,158,11,.35)}
+body{margin:0;background:radial-gradient(circle at top,#0e2042 0%,var(--bg) 58%);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;min-height:100vh;padding:18px}
+.container{max-width:940px;margin:0 auto;display:grid;gap:16px}
+.card{background:rgba(14,22,41,.94);border:1px solid var(--border);border-radius:16px;padding:20px;box-shadow:0 12px 34px rgba(0,0,0,.38)}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}
+.badge{padding:4px 12px;border-radius:999px;font-size:.78rem;font-weight:700;text-transform:uppercase}
+.badge.ok{background:rgba(16,185,129,.16);color:var(--ok);border:1px solid rgba(16,185,129,.35)}
+.badge.bad{background:rgba(239,68,68,.16);color:var(--bad);border:1px solid rgba(239,68,68,.35)}
+.badge.warn{background:rgba(245,158,11,.16);color:var(--warn);border:1px solid rgba(245,158,11,.35)}
 h1,h2,h3{margin:0 0 8px}
-.muted{color:var(--muted);font-size:.9rem}
+.muted{color:var(--muted);font-size:.88rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
-.kv{background:#0b1220;border:1px solid #1e293b;border-radius:12px;padding:12px}
-.kv .k{font-size:.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
-.kv .v{font-family:ui-monospace,monospace;font-size:.95rem;margin-top:4px;word-break:break-all}
-.btn{display:inline-flex;align-items:center;gap:8px;border:none;border-radius:10px;padding:10px 16px;font-weight:600;cursor:pointer;text-decoration:none;font-size:.9rem;transition:.15s}
-.btn-primary{background:linear-gradient(135deg,#00d2ff,#3a7bd5);color:#04101f}
-.btn-secondary{background:#1e293b;color:#e2e8f0;border:1px solid #334155}
-.btn:hover{filter:brightness(1.08)}
-input{background:#0b1220;border:1px solid #334155;color:#fff;padding:10px 12px;border-radius:10px;font-size:.9rem;min-width:210px}
-.bar{height:10px;background:#1e293b;border-radius:999px;overflow:hidden;margin-top:8px}
+.kv{background:var(--sub);border:1px solid var(--border);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:6px}
+.kv .k{font-size:.74rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;font-weight:700}
+.kv .v{font-family:ui-monospace,monospace;font-size:.9rem;word-break:break-all}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid #2b3c5e;border-radius:10px;padding:9px 15px;font-weight:600;cursor:pointer;text-decoration:none;font-size:.86rem;background:#16223b;color:var(--fg);transition:.15s}
+.btn:hover{border-color:var(--accent)}
+.btn-primary{background:linear-gradient(135deg,#00d2ff,#3a7bd5);color:#04101f;border:none}
+.btn-sm{padding:4px 9px;font-size:.76rem;align-self:flex-start}
+input{background:var(--sub);border:1px solid #2d3e60;color:#fff;padding:10px 12px;border-radius:10px;font-size:.9rem;min-width:210px}
+.bar{height:9px;background:#1e293b;border-radius:999px;overflow:hidden;margin-top:8px}
 .bar>div{height:100%;background:linear-gradient(90deg,#00f0ff,#10b981)}
 .tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
-.tab{padding:8px 14px;border-radius:10px;background:#0b1220;border:1px solid #1e293b;color:var(--muted);cursor:pointer;font-weight:600}
-.tab.active{background:#16243d;color:var(--accent);border-color:rgba(0,240,255,.4)}
+.tab{padding:8px 14px;border-radius:10px;background:var(--sub);border:1px solid var(--border);color:var(--muted);cursor:pointer;font-weight:600}
+.tab.active{background:#162544;color:var(--accent);border-color:rgba(0,240,255,.45)}
 .panel{display:none}.panel.active{display:block}
-pre{background:#060a14;border:1px solid #1e293b;border-radius:10px;padding:12px;overflow:auto;font-size:.82rem;color:#7df9ff}
-.qr-grid{display:flex;flex-wrap:wrap;gap:18px;margin-top:10px}
-.qr-box{text-align:center;background:#0b1220;border:1px solid #1e293b;border-radius:12px;padding:12px}
-.qr-box img{width:140px;height:140px;border-radius:8px;display:block;margin:0 auto 8px}
+pre{background:#050811;border:1px solid var(--border);border-radius:10px;padding:12px;overflow:auto;font-size:.82rem;color:#7df9ff}
+.qr-grid{display:flex;flex-wrap:wrap;gap:16px;margin-top:14px}
+.qr-box{text-align:center;background:var(--sub);border:1px solid var(--border);border-radius:12px;padding:12px}
+.qr-box img{width:140px;height:140px;border-radius:8px;display:block;margin:0 auto 8px;background:#fff}
 {{.ThemeCSS}}
 </style>
 </head>
@@ -520,61 +520,86 @@ pre{background:#060a14;border:1px solid #1e293b;border-radius:10px;padding:12px;
     <div class="row">
       <div>
         <h1>⚡ {{.Title}}</h1>
-        <div class="muted">Account: <strong>{{.ClientName}}</strong> • Expires: {{.ExpiresAt}}</div>
+        <div class="muted"><span data-t="account">Account</span>: <strong>{{.ClientName}}</strong> • <span data-t="expires">Expires</span>: {{.ExpiresAt}}</div>
       </div>
-      <span class="badge {{.StatusClass}}">{{.StatusLabel}}</span>
+      <div class="row">
+        <button class="btn btn-sm" id="p-lang">🌐 فارسی / EN</button>
+        <span class="badge {{.StatusClass}}">{{.StatusLabel}}</span>
+      </div>
     </div>
     {{if .HasLimit}}
     <div style="margin-top:14px">
-      <div class="row muted"><span>Traffic Quota</span><span>{{.UsedGB}} / {{.LimitGB}} GB ({{.QuotaPct}}%)</span></div>
+      <div class="row muted"><span data-t="quota">Traffic Quota</span><span>{{.UsedGB}} / {{.LimitGB}} GB ({{.QuotaPct}}%)</span></div>
       <div class="bar"><div style="width:{{.QuotaPct}}%"></div></div>
     </div>
     {{end}}
   </div>
 
   <div class="card">
-    <h2>📡 Your IP &amp; 1-Click Sync</h2>
+    <h2 data-t="sync_title">📡 Your IP &amp; 1-Click Sync</h2>
     <div class="grid" style="margin:12px 0">
-      <div class="kv"><div class="k">Detected Connection IP</div><div class="v">{{.DetectedIP}} {{if .IPAuthorized}}<span style="color:#10b981">(Authorized)</span>{{else}}<span style="color:#f59e0b">(Not Bound)</span>{{end}}</div></div>
-      <div class="kv"><div class="k">Bound IP(s) / CIDR</div><div class="v" id="bound-ips">{{if .BoundIPs}}{{.BoundIPs}}{{else}}None{{end}}</div></div>
+      <div class="kv">
+        <div class="k" data-t="detected_ip">Detected Connection IP</div>
+        <div class="v">{{.DetectedIP}} <span id="auth-badge" style="color:{{if .IPAuthorized}}#10b981{{else}}#f59e0b{{end}}">{{if .IPAuthorized}}(Authorized){{else}}(Not Bound){{end}}</span></div>
+      </div>
+      <div class="kv">
+        <div class="k" data-t="bound_ips">Bound IP(s) / CIDR</div>
+        <div class="v" id="bound-ips">{{if .BoundIPs}}{{.BoundIPs}}{{else}}None{{end}}</div>
+      </div>
     </div>
     <div class="row" style="justify-content:flex-start">
       {{if ne .SyncMode "one_tap"}}
       <input type="password" id="reg-secret" placeholder="Enter Registration Secret" autocomplete="off">
       {{end}}
-      <button class="btn btn-primary" id="sync-btn">Sync My Current IP ({{.DetectedIP}})</button>
+      <button class="btn btn-primary" id="sync-btn" data-t="sync_btn">Sync My Current IP ({{.DetectedIP}})</button>
       <span id="sync-msg" class="muted"></span>
     </div>
   </div>
 
   <div class="card">
-    <h2>🚀 1-Click Profiles &amp; DNS Endpoints</h2>
+    <h2 data-t="profiles_title">🚀 1-Click Profiles &amp; DNS Endpoints</h2>
     <div class="grid" style="margin:12px 0">
-      <div class="kv"><div class="k">Primary DNS (IPv4)</div><div class="v">{{.ServerIP}}</div></div>
-      <div class="kv"><div class="k">Secondary DNS</div><div class="v">1.1.1.1</div></div>
+      <div class="kv">
+        <div class="k" data-t="primary_dns">Primary DNS (IPv4)</div>
+        <div class="v" id="v-ip">{{.ServerIP}}</div>
+        <button class="btn btn-sm copy-btn" data-copy="v-ip">Copy</button>
+      </div>
+      <div class="kv">
+        <div class="k" data-t="secondary_dns">Secondary DNS</div>
+        <div class="v" id="v-sec">1.1.1.1</div>
+        <button class="btn btn-sm copy-btn" data-copy="v-sec">Copy</button>
+      </div>
       {{if .HasTLS}}
-      <div class="kv"><div class="k">DNS-over-HTTPS (DoH)</div><div class="v">{{.DoHURL}}</div></div>
-      <div class="kv"><div class="k">DNS-over-TLS (DoT)</div><div class="v">{{.DoTHost}}</div></div>
+      <div class="kv">
+        <div class="k">DNS-over-HTTPS (DoH)</div>
+        <div class="v" id="v-doh">{{.DoHURL}}</div>
+        <button class="btn btn-sm copy-btn" data-copy="v-doh">Copy</button>
+      </div>
+      <div class="kv">
+        <div class="k">DNS-over-TLS (DoT)</div>
+        <div class="v" id="v-dot">{{.DoTHost}}</div>
+        <button class="btn btn-sm copy-btn" data-copy="v-dot">Copy</button>
+      </div>
       {{end}}
     </div>
     <div class="row" style="justify-content:flex-start;margin-top:12px">
       <a class="btn btn-primary" href="/sub/{{.Token}}/profile.mobileconfig">📱 Apple iOS / macOS (.mobileconfig)</a>
-      <a class="btn btn-secondary" href="/sub/{{.Token}}/setup-windows.ps1">🪟 Windows 1-Click (.ps1)</a>
-      <a class="btn btn-secondary" href="/sub/{{.Token}}/setup-windows.bat">🪟 Windows Batch (.bat)</a>
-      <button class="btn btn-secondary" id="test-btn">🧪 Test My DNS &amp; Game Ping</button>
+      <a class="btn" href="/sub/{{.Token}}/setup-windows.ps1">🪟 Windows 1-Click (.ps1)</a>
+      <a class="btn" href="/sub/{{.Token}}/setup-windows.bat">🪟 Windows Batch (.bat)</a>
+      <button class="btn" id="test-btn" data-t="test_btn">🧪 Test My DNS &amp; Game Ping</button>
     </div>
     <div id="test-out" style="margin-top:12px"></div>
     <div class="qr-grid">
-      <div class="qr-box"><img src="/sub/{{.Token}}/qr/portal.svg" alt="Portal QR"><div class="muted">Portal Link</div></div>
+      <div class="qr-box"><img src="/sub/{{.Token}}/qr/portal.svg" alt="Portal QR"><div class="muted">Portal QR</div></div>
       {{if .HasTLS}}
-      <div class="qr-box"><img src="/sub/{{.Token}}/qr/doh.svg" alt="DoH QR"><div class="muted">DoH Endpoint</div></div>
-      <div class="qr-box"><img src="/sub/{{.Token}}/qr/dot.svg" alt="DoT QR"><div class="muted">DoT Host</div></div>
+      <div class="qr-box"><img src="/sub/{{.Token}}/qr/doh.svg" alt="DoH QR"><div class="muted">DoH QR</div></div>
+      <div class="qr-box"><img src="/sub/{{.Token}}/qr/dot.svg" alt="DoT QR"><div class="muted">DoT QR</div></div>
       {{end}}
     </div>
   </div>
 
   <div class="card">
-    <h2>🎮 Device Setup Guides</h2>
+    <h2 data-t="guides_title">🎮 Device Setup Guides</h2>
     <div class="tabs" role="tablist">
       <button class="tab active" data-tab="win">Windows</button>
       <button class="tab" data-tab="console">PS5 / Xbox / Switch</button>
@@ -592,52 +617,94 @@ pre{background:#060a14;border:1px solid #1e293b;border-radius:10px;padding:12px;
     </div>
     <div class="panel" id="tab-linux">
       <p class="muted"><strong>Linux (systemd-resolved):</strong></p>
-      <pre>{{.LinuxCmd}}</pre>
-      <p class="muted"><strong>MikroTik RouterOS:</strong></p>
-      <pre>{{.MikroTikCmd}}</pre>
+      <pre id="v-linux">{{.LinuxCmd}}</pre>
+      <button class="btn btn-sm copy-btn" data-copy="v-linux">Copy Linux Cmd</button>
+      <p class="muted" style="margin-top:12px"><strong>MikroTik RouterOS:</strong></p>
+      <pre id="v-mt">{{.MikroTikCmd}}</pre>
+      <button class="btn btn-sm copy-btn" data-copy="v-mt">Copy MikroTik Cmd</button>
     </div>
   </div>
 </div>
 
 <script>
-document.querySelectorAll('.tab').forEach(function(btn){
-  btn.addEventListener('click',function(){
-    document.querySelectorAll('.tab').forEach(function(b){b.classList.remove('active')});
-    document.querySelectorAll('.panel').forEach(function(p){p.classList.remove('active')});
-    btn.classList.add('active');
-    document.getElementById('tab-'+btn.dataset.tab).classList.add('active');
-  });
-});
-
-document.getElementById('sync-btn').addEventListener('click',async function(){
-  var msg=document.getElementById('sync-msg');
-  msg.textContent='Syncing...';
-  var secEl=document.getElementById('reg-secret');
-  var body={secret: secEl ? secEl.value : ''};
-  try{
-    var res=await fetch('/ip/{{.Token}}',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-    var data=await res.json();
-    if(!res.ok){ msg.textContent='Error: '+(data.error||res.status); msg.style.color='#ef4444'; return; }
-    document.getElementById('bound-ips').textContent=(data.allowed_ips||[]).join(', ');
-    msg.textContent='Synced '+data.bound_ip+'!';
-    msg.style.color='#10b981';
-  }catch(e){ msg.textContent='Network error'; msg.style.color='#ef4444'; }
-});
-
-document.getElementById('test-btn').addEventListener('click',async function(){
-  var out=document.getElementById('test-out');
-  out.innerHTML='<span class="muted">Probing game gateways...</span>';
-  try{
-    var res=await fetch('/api/sub/{{.Token}}/test');
-    var data=await res.json();
-    var html='<div class="grid">';
-    (data.probes||[]).forEach(function(p){
-      html+='<div class="kv"><div class="k">'+p.name+'</div><div class="v" style="color:'+(p.reachable?'#10b981':'#ef4444')+'">'+(p.reachable?(p.latency_ms+' ms'):'Unreachable')+'</div></div>';
+(function(){
+  var dict={
+    en:{account:'Account',expires:'Expires',quota:'Traffic Quota',sync_title:'📡 Your IP & 1-Click Sync',detected_ip:'Detected Connection IP',bound_ips:'Bound IP(s) / CIDR',sync_btn:'Sync My Current IP ({{.DetectedIP}})',profiles_title:'🚀 1-Click Profiles & DNS Endpoints',primary_dns:'Primary DNS (IPv4)',secondary_dns:'Secondary DNS',test_btn:'🧪 Test My DNS & Game Ping',guides_title:'🎮 Device Setup Guides'},
+    fa:{account:'حساب کاربری',expires:'انقضا',quota:'حجم مصرفی',sync_title:'📡 همگام‌سازی خودکار آی‌پی',detected_ip:'آی‌پی فعلی شما',bound_ips:'آی‌پی‌های مجاز ثبت‌شده',sync_btn:'ثبت آی‌پی فعلی ({{.DetectedIP}})',profiles_title:'🚀 پروفایل‌های آماده و آدرس‌های DNS',primary_dns:'دی‌ان‌اس اصلی (IPv4)',secondary_dns:'دی‌ان‌اس دوم',test_btn:'🧪 تست اتصال و پینگ بازی‌ها',guides_title:'🎮 راهنمای تنظیم روی دستگاه‌ها'}
+  };
+  var lang=localStorage.getItem('pgdns_portal_lang')==='fa'?'fa':'en';
+  function applyLang(){
+    document.documentElement.lang=lang;
+    document.documentElement.dir=(lang==='fa'?'rtl':'ltr');
+    document.querySelectorAll('[data-t]').forEach(function(el){
+      var k=el.getAttribute('data-t');
+      if(dict[lang][k]) el.textContent=dict[lang][k];
     });
-    html+='</div>';
-    out.innerHTML=html;
-  }catch(e){ out.textContent='Test failed'; }
-});
+  }
+  applyLang();
+  document.getElementById('p-lang').addEventListener('click',function(){
+    lang=(lang==='en'?'fa':'en');
+    localStorage.setItem('pgdns_portal_lang',lang);
+    applyLang();
+  });
+
+  document.querySelectorAll('.copy-btn').forEach(function(b){
+    b.addEventListener('click',async function(){
+      var txt=document.getElementById(b.dataset.copy).textContent;
+      try{
+        if(navigator.clipboard&&window.isSecureContext){ await navigator.clipboard.writeText(txt); }
+        else{
+          var ta=document.createElement('textarea'); ta.value=txt; ta.style.position='fixed'; ta.style.left='-9999px';
+          document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+        }
+        var old=b.textContent; b.textContent='Copied ✓'; setTimeout(function(){b.textContent=old;},1200);
+      }catch(e){}
+    });
+  });
+
+  document.querySelectorAll('.tab').forEach(function(btn){
+    btn.addEventListener('click',function(){
+      document.querySelectorAll('.tab').forEach(function(b){b.classList.remove('active')});
+      document.querySelectorAll('.panel').forEach(function(p){p.classList.remove('active')});
+      btn.classList.add('active');
+      document.getElementById('tab-'+btn.dataset.tab).classList.add('active');
+    });
+  });
+
+  document.getElementById('sync-btn').addEventListener('click',async function(){
+    var msg=document.getElementById('sync-msg');
+    msg.textContent='Syncing...';
+    msg.style.color='#94a3b8';
+    var secEl=document.getElementById('reg-secret');
+    var body={secret: secEl ? secEl.value : ''};
+    try{
+      var res=await fetch('/ip/{{.Token}}',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      var data=await res.json();
+      if(!res.ok){ msg.textContent='Error: '+(data.error||res.status); msg.style.color='#ef4444'; return; }
+      document.getElementById('bound-ips').textContent=(data.allowed_ips||[]).join(', ');
+      var ab=document.getElementById('auth-badge');
+      if(ab){ ab.textContent='(Authorized)'; ab.style.color='#10b981'; }
+      msg.textContent='Synced '+data.bound_ip+'!';
+      msg.style.color='#10b981';
+    }catch(e){ msg.textContent='Network error'; msg.style.color='#ef4444'; }
+  });
+
+  function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+  document.getElementById('test-btn').addEventListener('click',async function(){
+    var out=document.getElementById('test-out');
+    out.innerHTML='<span class="muted">Probing game gateways...</span>';
+    try{
+      var res=await fetch('/api/sub/{{.Token}}/test');
+      var data=await res.json();
+      var html='<div class="grid">';
+      (data.probes||[]).forEach(function(p){
+        html+='<div class="kv"><div class="k">'+esc(p.name)+'</div><div class="v" style="color:'+(p.reachable?'#10b981':'#ef4444')+'">'+(p.reachable?(p.latency_ms+' ms'):'Unreachable')+'</div></div>';
+      });
+      html+='</div>';
+      out.innerHTML=html;
+    }catch(e){ out.textContent='Test failed'; }
+  });
+})();
 </script>
 </body>
 </html>`

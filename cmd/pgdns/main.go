@@ -333,6 +333,12 @@ func main() {
 		CertDir:      certDir,
 		DoHHandler:   dohHandler,
 		DoHSetTokens: dohHandler.SetTokens,
+		OnPublicIPChange: func(ip string) {
+			dnsHandler.SetPublicIP(ip)
+		},
+		OnRateLimitChange: func(qps int) {
+			dnsHandler.SetRateLimitQPS(qps)
+		},
 		DNSRebind: func(src dns.CertSource) error {
 			if dnsSrv == nil {
 				return nil

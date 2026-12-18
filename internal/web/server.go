@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,26 +59,28 @@ var spaRoutes = map[string]bool{
 // WebServer manages the admin panel listener, optional HTTP->HTTPS redirector,
 // isolated subscriber portal listener, and DoH surface router.
 type WebServer struct {
-	db           *database.DB
-	settings     *database.ServerSettings
-	dnsCfg       *database.DNSSettings
-	tlsSettings  *database.TLSSettings
-	subSettings  *database.SubscriptionSettings
-	authSettings *database.AuthSettings
-	clients      *service.ClientService
-	stats        *service.StatsService
-	matcher      *matcher.Matcher
-	cache        *cache.Cache
-	upstreams    *upstream.UpstreamPool
-	sessions     *service.SessionManager
-	loginTracker *service.LoginAttemptTracker
-	benchRunner  *service.BenchmarkRunner
-	acmeMgr      *acme.Manager
-	certDir      string
-	dohHandler   http.Handler
-	dohSetTokens func([]string)
-	dnsRebind    func(dns.CertSource) error
-	ldapAuth     auth.LDAPAuthenticator
+	db                *database.DB
+	settings          *database.ServerSettings
+	dnsCfg            *database.DNSSettings
+	tlsSettings       *database.TLSSettings
+	subSettings       *database.SubscriptionSettings
+	authSettings      *database.AuthSettings
+	clients           *service.ClientService
+	stats             *service.StatsService
+	matcher           *matcher.Matcher
+	cache             *cache.Cache
+	upstreams         *upstream.UpstreamPool
+	sessions          *service.SessionManager
+	loginTracker      *service.LoginAttemptTracker
+	benchRunner       *service.BenchmarkRunner
+	acmeMgr           *acme.Manager
+	certDir           string
+	dohHandler        http.Handler
+	dohSetTokens      func([]string)
+	dnsRebind         func(dns.CertSource) error
+	onPublicIPChange  func(string)
+	onRateLimitChange func(int)
+	ldapAuth          auth.LDAPAuthenticator
 
 	static     *staticServer
 	sseTickets *sseTicketStore
@@ -101,25 +104,27 @@ type WebServer struct {
 
 // WebDeps bundles dependencies needed by WebServer.
 type WebDeps struct {
-	DB           *database.DB
-	Settings     *database.ServerSettings
-	DNSCfg       *database.DNSSettings
-	TLSSettings  *database.TLSSettings
-	SubSettings  *database.SubscriptionSettings
-	AuthSettings *database.AuthSettings
-	Clients      *service.ClientService
-	Stats        *service.StatsService
-	Matcher      *matcher.Matcher
-	Cache        *cache.Cache
-	Upstreams    *upstream.UpstreamPool
-	Sessions     *service.SessionManager
-	LoginTracker *service.LoginAttemptTracker
-	BenchRunner  *service.BenchmarkRunner
-	ACMEMgr      *acme.Manager
-	CertDir      string
-	DoHHandler   http.Handler
-	DoHSetTokens func([]string)
-	DNSRebind    func(dns.CertSource) error
+	DB                *database.DB
+	Settings          *database.ServerSettings
+	DNSCfg            *database.DNSSettings
+	TLSSettings       *database.TLSSettings
+	SubSettings       *database.SubscriptionSettings
+	AuthSettings      *database.AuthSettings
+	Clients           *service.ClientService
+	Stats             *service.StatsService
+	Matcher           *matcher.Matcher
+	Cache             *cache.Cache
+	Upstreams         *upstream.UpstreamPool
+	Sessions          *service.SessionManager
+	LoginTracker      *service.LoginAttemptTracker
+	BenchRunner       *service.BenchmarkRunner
+	ACMEMgr           *acme.Manager
+	CertDir           string
+	DoHHandler        http.Handler
+	DoHSetTokens      func([]string)
+	DNSRebind         func(dns.CertSource) error
+	OnPublicIPChange  func(string)
+	OnRateLimitChange func(int)
 }
 
 // NewWebServer builds a fully wired WebServer.
@@ -132,32 +137,34 @@ func NewWebServer(d WebDeps) *WebServer {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &WebServer{
-		db:           d.DB,
-		settings:     d.Settings,
-		dnsCfg:       d.DNSCfg,
-		tlsSettings:  d.TLSSettings,
-		subSettings:  d.SubSettings,
-		authSettings: d.AuthSettings,
-		clients:      d.Clients,
-		stats:        d.Stats,
-		matcher:      d.Matcher,
-		cache:        d.Cache,
-		upstreams:    d.Upstreams,
-		sessions:     d.Sessions,
-		loginTracker: d.LoginTracker,
-		benchRunner:  d.BenchRunner,
-		acmeMgr:      d.ACMEMgr,
-		certDir:      d.CertDir,
-		dohHandler:   d.DoHHandler,
-		dohSetTokens: d.DoHSetTokens,
-		dnsRebind:    d.DNSRebind,
-		ldapAuth:     auth.GoLDAPAuthenticator{},
-		static:       newStaticServer(),
-		sseTickets:   newSSETicketStore(),
-		totpGuard:    newTOTPReplayGuard(),
-		kdfGate:      make(chan struct{}, kdfSlots),
-		stopCtx:      ctx,
-		stopCancel:   cancel,
+		db:                d.DB,
+		settings:          d.Settings,
+		dnsCfg:            d.DNSCfg,
+		tlsSettings:       d.TLSSettings,
+		subSettings:       d.SubSettings,
+		authSettings:      d.AuthSettings,
+		clients:           d.Clients,
+		stats:             d.Stats,
+		matcher:           d.Matcher,
+		cache:             d.Cache,
+		upstreams:         d.Upstreams,
+		sessions:          d.Sessions,
+		loginTracker:      d.LoginTracker,
+		benchRunner:       d.BenchRunner,
+		acmeMgr:           d.ACMEMgr,
+		certDir:           d.CertDir,
+		dohHandler:        d.DoHHandler,
+		dohSetTokens:      d.DoHSetTokens,
+		dnsRebind:         d.DNSRebind,
+		onPublicIPChange:  d.OnPublicIPChange,
+		onRateLimitChange: d.OnRateLimitChange,
+		ldapAuth:          auth.GoLDAPAuthenticator{},
+		static:            newStaticServer(),
+		sseTickets:        newSSETicketStore(),
+		totpGuard:         newTOTPReplayGuard(),
+		kdfGate:           make(chan struct{}, kdfSlots),
+		stopCtx:           ctx,
+		stopCancel:        cancel,
 	}
 }
 
@@ -612,18 +619,74 @@ func (ws *WebServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 	_, _ = ws.db.GetSetting("access", &access)
 	access.AllowAll = ws.clients.IsAllowAll()
 
+	var lockedIPs []string
+	if ws.loginTracker != nil {
+		lockedIPs = ws.loginTracker.LockedIPs()
+	}
+
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"version":      version.Get(),
-		"server":       ws.settings.Snapshot(),
-		"dns":          ws.dnsCfg,
-		"tls":          ws.tlsSettings.Snapshot(),
-		"subscription": ws.subSettings.Snapshot(),
-		"auth":         ws.authSettings.Snapshot(),
-		"access":       access,
-		"rules":        rules,
-		"doh_url":      ws.dohURL(),
-		"upstreams":    ws.upstreams.ListUpstreams(),
+		"version":             version.Get(),
+		"server":              ws.settings.Snapshot(),
+		"dns":                 ws.dnsCfg,
+		"tls":                 ws.tlsSettings.Snapshot(),
+		"cert_info":           ws.inspectPanelCert(),
+		"subscription":        ws.subSettings.Snapshot(),
+		"subscription_origin": ws.subscriptionOrigin(),
+		"auth":                ws.authSettings.Snapshot(),
+		"access":              access,
+		"locked_ips":          lockedIPs,
+		"rules":               rules,
+		"doh_url":             ws.dohURL(),
+		"upstreams":           ws.upstreams.ListUpstreams(),
 	})
+}
+
+func (ws *WebServer) inspectPanelCert() map[string]any {
+	cPath, kPath, err := ws.panelCertificatePair()
+	if err != nil || cPath == "" || kPath == "" {
+		return map[string]any{"valid": false}
+	}
+	pair, err := tls.LoadX509KeyPair(cPath, kPath)
+	if err != nil || len(pair.Certificate) == 0 {
+		return map[string]any{"valid": false}
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return map[string]any{"valid": false}
+	}
+	daysLeft := int(time.Until(leaf.NotAfter).Hours() / 24)
+	return map[string]any{
+		"valid":     true,
+		"subject":   leaf.Subject.CommonName,
+		"issuer":    leaf.Issuer.CommonName,
+		"not_after": leaf.NotAfter,
+		"days_left": daysLeft,
+		"dns_names": leaf.DNSNames,
+	}
+}
+
+func (ws *WebServer) subscriptionOrigin() string {
+	sub := ws.subSettings.Snapshot()
+	host := strings.TrimSpace(sub.Domain)
+	if host == "" {
+		host = strings.TrimSpace(ws.tlsSettings.GetDomain())
+	}
+	scheme := "https"
+	if host == "" {
+		scheme = "http"
+		host = strings.TrimSpace(ws.settings.GetPublicIP())
+	}
+	port := sub.Port
+	if port <= 0 {
+		port = ws.settings.GetWebPort()
+	}
+	if host == "" {
+		return ""
+	}
+	if (scheme == "https" && port == 443) || (scheme == "http" && port == 80) {
+		return fmt.Sprintf("%s://%s", scheme, host)
+	}
+	return fmt.Sprintf("%s://%s:%d", scheme, host, port)
 }
 
 func (ws *WebServer) handleConfigRules(w http.ResponseWriter, r *http.Request) {
@@ -636,14 +699,32 @@ func (ws *WebServer) handleConfigRules(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
+	var stored database.RuleSettings
+	_, _ = ws.db.GetSetting("rules", &stored)
+	if stored.Overrides == nil {
+		stored.Overrides = make(map[string]bool)
+	}
 	for k, enabled := range req.Overrides {
 		if name, ok := matcher.PresetRuleKeys[k]; ok {
 			ws.matcher.SetRuleEnabled(name, enabled)
 			_ = ws.db.SavePolicy(database.Policy{Key: k, Name: name, Enabled: enabled})
+			stored.Overrides[k] = enabled
 		}
 	}
-	ws.matcher.SetCustomRules(req.CustomProxied, req.CustomBlocked, req.CustomDirect, req.CustomRecords)
-	if err := ws.db.SetSetting("rules", req); err != nil {
+	if req.CustomProxied != nil {
+		stored.CustomProxied = req.CustomProxied
+	}
+	if req.CustomBlocked != nil {
+		stored.CustomBlocked = req.CustomBlocked
+	}
+	if req.CustomDirect != nil {
+		stored.CustomDirect = req.CustomDirect
+	}
+	if req.CustomRecords != nil {
+		stored.CustomRecords = req.CustomRecords
+	}
+	ws.matcher.SetCustomRules(stored.CustomProxied, stored.CustomBlocked, stored.CustomDirect, stored.CustomRecords)
+	if err := ws.db.SetSetting("rules", stored); err != nil {
 		httpx.WriteJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -679,6 +760,9 @@ func (ws *WebServer) handleConfigAccess(w http.ResponseWriter, r *http.Request) 
 		}
 		if ws.dohSetTokens != nil {
 			ws.dohSetTokens(access.DoHTokens)
+		}
+		if req.RateLimitQPS != nil && *req.RateLimitQPS >= 0 && ws.onRateLimitChange != nil {
+			ws.onRateLimitChange(access.RateLimitQPS)
 		}
 		httpx.WriteJSON(w, http.StatusOK, access)
 	default:
@@ -718,6 +802,13 @@ func (ws *WebServer) handleDashPolicies(w http.ResponseWriter, r *http.Request) 
 		}
 		ws.matcher.SetRuleEnabled(name, req.Enabled)
 		_ = ws.db.SavePolicy(database.Policy{Key: req.Key, Name: name, Enabled: req.Enabled})
+		var stored database.RuleSettings
+		_, _ = ws.db.GetSetting("rules", &stored)
+		if stored.Overrides == nil {
+			stored.Overrides = make(map[string]bool)
+		}
+		stored.Overrides[req.Key] = req.Enabled
+		_ = ws.db.SetSetting("rules", stored)
 		ws.cache.Flush()
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"key": req.Key, "name": name, "enabled": req.Enabled})
 	default:
@@ -1054,14 +1145,14 @@ func (ws *WebServer) handleUpstreamsAdd(w http.ResponseWriter, r *http.Request) 
 		httpx.WriteJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
-	addr := strings.TrimSpace(req.Address)
-	if addr == "" {
-		httpx.WriteJSONError(w, http.StatusBadRequest, "address is required")
+	normAddr, ok := upstream.ValidateUpstream(req.Address)
+	if !ok {
+		httpx.WriteJSONError(w, http.StatusBadRequest, "invalid upstream address (expected ip[:port], tcp://, tls://, or https://)")
 		return
 	}
 	ws.dnsMu.Lock()
 	defer ws.dnsMu.Unlock()
-	list := append(ws.upstreams.ListUpstreams(), addr)
+	list := append(ws.upstreams.ListUpstreams(), normAddr)
 	ws.upstreams.SetUpstreams(list)
 	ws.dnsCfg.Upstreams = ws.upstreams.ListUpstreams()
 	_ = ws.db.SetSetting("dns", ws.dnsCfg)
@@ -1209,6 +1300,9 @@ func (ws *WebServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ws.sessions.SetIdleTimeout(time.Duration(ws.settings.GetSessionIdleMinutes()) * time.Minute)
+		if req.PublicIP != nil && ws.onPublicIPChange != nil {
+			ws.onPublicIPChange(ws.settings.GetPublicIP())
+		}
 		httpx.WriteJSON(w, http.StatusOK, ws.settings.Snapshot())
 	default:
 		httpx.WriteMethodNotAllowed(w, "GET, HEAD, POST")
