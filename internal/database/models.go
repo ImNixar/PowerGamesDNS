@@ -20,7 +20,12 @@ type Client struct {
 	TotalQueries       uint64            `json:"total_queries"`
 	Enabled            bool              `json:"enabled"`
 	Note               string            `json:"note"`
+	PolicyMode         string            `json:"policy_mode,omitempty"` // "" / "inherit" (global + overrides) or "only" (allowlist)
+	PolicyOverrides    map[string]bool   `json:"policy_overrides,omitempty"`
 	CustomPolicies     []string          `json:"custom_policies,omitempty"`
+	CustomProxied      []string          `json:"custom_proxied,omitempty"`
+	CustomDirect       []string          `json:"custom_direct,omitempty"`
+	CustomBlocked      []string          `json:"custom_blocked,omitempty"`
 	CustomRecords      map[string]string `json:"custom_records,omitempty"`
 	RegisterSecret     string            `json:"register_secret,omitempty"`
 	SyncMode           string            `json:"sync_mode,omitempty"` // "secret" (default) or "one_tap"

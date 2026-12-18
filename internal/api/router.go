@@ -198,32 +198,44 @@ func (a *Router) handleClients(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{"clients": views})
 	case http.MethodPost:
 		var req struct {
-			Name              string   `json:"name"`
-			Days              int      `json:"days"`
-			IP                string   `json:"ip"`
-			AllowedIPs        []string `json:"allowed_ips"`
-			TrafficLimitGB    float64  `json:"traffic_limit_gb"`
-			TrafficResetCycle string   `json:"traffic_reset_cycle"`
-			CustomPolicies    []string `json:"custom_policies"`
-			Note              string   `json:"note"`
-			SyncMode          string   `json:"sync_mode"`
+			Name              string            `json:"name"`
+			Days              int               `json:"days"`
+			ExpiresAt         *time.Time        `json:"expires_at"`
+			IP                string            `json:"ip"`
+			AllowedIPs        []string          `json:"allowed_ips"`
+			Enabled           *bool             `json:"enabled"`
+			TrafficLimitGB    float64           `json:"traffic_limit_gb"`
+			TrafficResetCycle string            `json:"traffic_reset_cycle"`
+			PolicyMode        string            `json:"policy_mode"`
+			PolicyOverrides   map[string]bool   `json:"policy_overrides"`
+			CustomPolicies    []string          `json:"custom_policies"`
+			CustomProxied     []string          `json:"custom_proxied"`
+			CustomDirect      []string          `json:"custom_direct"`
+			CustomBlocked     []string          `json:"custom_blocked"`
+			CustomRecords     map[string]string `json:"custom_records"`
+			Note              string            `json:"note"`
+			SyncMode          string            `json:"sync_mode"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			httpx.WriteJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 			return
 		}
-		if req.Days < 0 || req.TrafficLimitGB < 0 {
-			httpx.WriteJSONError(w, http.StatusBadRequest, "days and traffic_limit_gb must be non-negative")
-			return
-		}
 		c, err := a.clients.ProvisionClient(service.ProvisionRequest{
 			Name:              req.Name,
 			Days:              req.Days,
+			ExpiresAt:         req.ExpiresAt,
 			AllowedIP:         req.IP,
 			AllowedIPs:        req.AllowedIPs,
+			Enabled:           req.Enabled,
 			TrafficLimitGB:    req.TrafficLimitGB,
 			TrafficResetCycle: req.TrafficResetCycle,
+			PolicyMode:        req.PolicyMode,
+			PolicyOverrides:   req.PolicyOverrides,
 			CustomPolicies:    req.CustomPolicies,
+			CustomProxied:     req.CustomProxied,
+			CustomDirect:      req.CustomDirect,
+			CustomBlocked:     req.CustomBlocked,
+			CustomRecords:     req.CustomRecords,
 			Note:              req.Note,
 			SyncMode:          req.SyncMode,
 		})
@@ -269,6 +281,14 @@ func (a *Router) handleClientAction(w http.ResponseWriter, r *http.Request) {
 			}
 			httpx.WriteJSON(w, http.StatusOK, a.clients.ViewClient(c, time.Now()))
 			return
+		case "regenerate-register-secret", "regenerate-secret":
+			c, err := a.clients.RegenerateRegisterSecret(id)
+			if err != nil {
+				httpx.WriteClientError(w, err)
+				return
+			}
+			httpx.WriteJSON(w, http.StatusOK, a.clients.ViewClient(c, time.Now()))
+			return
 		default:
 			http.NotFound(w, r)
 			return
@@ -283,92 +303,60 @@ func (a *Router) handleClientAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		httpx.WriteJSON(w, http.StatusOK, a.clients.ViewClient(*c, time.Now()))
-	case http.MethodPut:
-		c, err := a.db.GetClient(id)
-		if err != nil {
-			httpx.WriteClientError(w, err)
-			return
-		}
+	case http.MethodPut, http.MethodPatch:
 		var req struct {
-			Name              *string   `json:"name"`
-			DaysToAdd         *int      `json:"days_to_add"`
-			AllowedIP         *string   `json:"allowed_ip"`
-			AllowedIPs        *[]string `json:"allowed_ips"`
-			UUID              *string   `json:"uuid"`
-			Enabled           *bool     `json:"enabled"`
-			TrafficLimitGB    *float64  `json:"traffic_limit_gb"`
-			TrafficResetCycle *string   `json:"traffic_reset_cycle"`
-			CustomPolicies    *[]string `json:"custom_policies"`
-			Note              *string   `json:"note"`
+			Name              *string            `json:"name"`
+			Days              *int               `json:"days"`
+			DaysToAdd         *int               `json:"days_to_add"`
+			ExpiresAt         *time.Time         `json:"expires_at"`
+			Lifetime          *bool              `json:"lifetime"`
+			AllowedIP         *string            `json:"allowed_ip"`
+			AllowedIPs        *[]string          `json:"allowed_ips"`
+			UUID              *string            `json:"uuid"`
+			Enabled           *bool              `json:"enabled"`
+			TrafficLimitGB    *float64           `json:"traffic_limit_gb"`
+			TrafficResetCycle *string            `json:"traffic_reset_cycle"`
+			PolicyMode        *string            `json:"policy_mode"`
+			PolicyOverrides   *map[string]bool   `json:"policy_overrides"`
+			CustomPolicies    *[]string          `json:"custom_policies"`
+			CustomProxied     *[]string          `json:"custom_proxied"`
+			CustomDirect      *[]string          `json:"custom_direct"`
+			CustomBlocked     *[]string          `json:"custom_blocked"`
+			CustomRecords     *map[string]string `json:"custom_records"`
+			SyncMode          *string            `json:"sync_mode"`
+			Note              *string            `json:"note"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			httpx.WriteJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 			return
 		}
-		if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
-			c.Name = strings.TrimSpace(*req.Name)
-		}
-		if req.Enabled != nil {
-			c.Enabled = *req.Enabled
-		}
-		if req.UUID != nil && strings.TrimSpace(*req.UUID) != "" {
-			c.UUID = strings.TrimSpace(*req.UUID)
-		}
-		if req.DaysToAdd != nil && *req.DaysToAdd > 0 {
-			base := time.Now()
-			if c.ExpiresAt.After(base) {
-				base = c.ExpiresAt
-			}
-			c.ExpiresAt = base.AddDate(0, 0, *req.DaysToAdd)
-		}
-		if req.TrafficLimitGB != nil {
-			if *req.TrafficLimitGB < 0 {
-				httpx.WriteJSONError(w, http.StatusBadRequest, "traffic_limit_gb cannot be negative")
-				return
-			}
-			c.TrafficLimitGB = *req.TrafficLimitGB
-		}
-		if req.TrafficResetCycle != nil {
-			cyc, cycErr := service.NormalizeTrafficCycle(*req.TrafficResetCycle)
-			if cycErr != nil {
-				httpx.WriteClientError(w, cycErr)
-				return
-			}
-			c.TrafficResetCycle = cyc
-			if cyc != "" && c.TrafficResetAnchor.IsZero() {
-				c.TrafficResetAnchor = time.Now()
-			}
-		}
-		if req.AllowedIPs != nil {
-			norm, nErr := service.NormalizeAllowedList(*req.AllowedIPs)
-			if nErr != nil {
-				httpx.WriteClientError(w, nErr)
-				return
-			}
-			c.AllowedIPs = norm
-		} else if req.AllowedIP != nil {
-			if strings.TrimSpace(*req.AllowedIP) == "" {
-				c.AllowedIPs = nil
-			} else {
-				norm, nErr := service.NormalizeAllowedEntry(*req.AllowedIP)
-				if nErr != nil {
-					httpx.WriteClientError(w, nErr)
-					return
-				}
-				c.AllowedIPs = []string{norm}
-			}
-		}
-		if req.CustomPolicies != nil {
-			c.CustomPolicies = append([]string(nil), *req.CustomPolicies...)
-		}
-		if req.Note != nil {
-			c.Note = strings.TrimSpace(*req.Note)
-		}
-		if err := a.clients.SaveAndReload(*c); err != nil {
-			httpx.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		updated, uErr := a.clients.UpdateClient(id, service.UpdateClientRequest{
+			Name:              req.Name,
+			UUID:              req.UUID,
+			Enabled:           req.Enabled,
+			AllowedIP:         req.AllowedIP,
+			AllowedIPs:        req.AllowedIPs,
+			Days:              req.Days,
+			DaysToAdd:         req.DaysToAdd,
+			ExpiresAt:         req.ExpiresAt,
+			Lifetime:          req.Lifetime,
+			TrafficLimitGB:    req.TrafficLimitGB,
+			TrafficResetCycle: req.TrafficResetCycle,
+			PolicyMode:        req.PolicyMode,
+			PolicyOverrides:   req.PolicyOverrides,
+			CustomPolicies:    req.CustomPolicies,
+			CustomProxied:     req.CustomProxied,
+			CustomDirect:      req.CustomDirect,
+			CustomBlocked:     req.CustomBlocked,
+			CustomRecords:     req.CustomRecords,
+			Note:              req.Note,
+			SyncMode:          req.SyncMode,
+		})
+		if uErr != nil {
+			httpx.WriteClientError(w, uErr)
 			return
 		}
-		httpx.WriteJSON(w, http.StatusOK, a.clients.ViewClient(*c, time.Now()))
+		httpx.WriteJSON(w, http.StatusOK, a.clients.ViewClient(updated, time.Now()))
 	case http.MethodDelete:
 		if err := a.clients.DeleteClient(id); err != nil {
 			httpx.WriteClientError(w, err)
@@ -376,7 +364,7 @@ func (a *Router) handleClientAction(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 	default:
-		httpx.WriteMethodNotAllowed(w, "GET, HEAD, PUT, DELETE")
+		httpx.WriteMethodNotAllowed(w, "GET, HEAD, PUT, PATCH, DELETE")
 	}
 }
 
@@ -489,8 +477,8 @@ func (a *Router) handleOpenAPIJSON(w http.ResponseWriter, r *http.Request) {
 		"paths": map[string]any{
 			"/api/v2/version":                    map[string]any{"get": map[string]any{"summary": "Get daemon version"}},
 			"/api/v2/status":                     map[string]any{"get": map[string]any{"summary": "Get live stats & telemetry"}},
-			"/api/v2/clients":                    map[string]any{"get": map[string]any{"summary": "List subscribers (cursor paginated)"}, "post": map[string]any{"summary": "Create subscriber"}},
-			"/api/v2/clients/{id}":               map[string]any{"get": map[string]any{"summary": "Get subscriber"}, "patch": map[string]any{"summary": "Update subscriber"}, "delete": map[string]any{"summary": "Delete subscriber"}},
+			"/api/v2/clients":                    map[string]any{"get": map[string]any{"summary": "List subscribers (cursor paginated)"}, "post": map[string]any{"summary": "Create subscriber (all user settings: policy_mode, policy_overrides, policy_ids, custom_proxied/direct/blocked/records, quota, expiry, sync_mode)"}},
+			"/api/v2/clients/{id}":               map[string]any{"get": map[string]any{"summary": "Get subscriber"}, "patch": map[string]any{"summary": "Update any subscriber setting (name, enabled, allowed_ips, days/days_to_add/expires_at/lifetime, quota, sync_mode, policy_mode, policy_overrides, policy_ids, custom_proxied/direct/blocked/records, note)"}, "put": map[string]any{"summary": "Update subscriber settings"}, "delete": map[string]any{"summary": "Delete subscriber"}},
 			"/api/v2/clients/{id}/actions/{act}": map[string]any{"post": map[string]any{"summary": "reset-traffic | regenerate-uuid | regenerate-secret"}},
 			"/api/v2/policies":                   map[string]any{"get": map[string]any{"summary": "List policy presets"}, "post": map[string]any{"summary": "Toggle policy preset"}},
 			"/api/v2/cache/flush":                map[string]any{"post": map[string]any{"summary": "Flush DNS cache"}},

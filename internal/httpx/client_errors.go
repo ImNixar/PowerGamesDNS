@@ -12,7 +12,8 @@ import (
 func ClientErrorStatus(err error) int {
 	switch {
 	case errors.Is(err, service.ErrInvalidIP),
-		errors.Is(err, service.ErrInvalidTrafficCycle):
+		errors.Is(err, service.ErrInvalidTrafficCycle),
+		errors.Is(err, service.ErrInvalidClientInput):
 		return http.StatusBadRequest
 	case errors.Is(err, service.ErrRegisterSecret):
 		return http.StatusUnauthorized

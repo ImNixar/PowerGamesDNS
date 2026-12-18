@@ -19,6 +19,9 @@ const (
 	RuleCustomProxy       = "Custom Proxy"
 	RuleCustomBlock       = "Custom Block"
 	RuleCustomDirect      = "Custom Direct"
+	RuleClientCustomProxy = "Client Custom Proxy"
+	RuleClientCustomBlock = "Client Custom Block"
+	RuleClientCustomDir   = "Client Custom Direct"
 	RuleCustomRecord      = "Custom Record"
 	RuleClientCustomRec   = "Client Custom Record"
 	RuleDownloads         = "Game & App Downloads"
@@ -37,8 +40,19 @@ type PolicyMeta struct {
 	DomainCount int    `json:"domain_count"`
 }
 
+// ClientPolicy configures per-subscriber preset overrides and custom domain lists.
+type ClientPolicy struct {
+	PolicyMode      string
+	AllowPolicies   []string
+	PolicyOverrides map[string]bool
+	CustomProxied   []string
+	CustomDirect    []string
+	CustomBlocked   []string
+}
+
 type policyFilter struct {
 	disabled  map[string]bool
+	overrides map[string]bool
 	allowList map[string]bool
 	hasAllow  bool
 }
@@ -47,16 +61,16 @@ func (f policyFilter) accept(rule string) bool {
 	if isForcedDirect(rule) {
 		return true
 	}
-	if f.disabled[rule] {
-		return false
-	}
 	if rule == RuleCustomProxy || rule == RuleCustomBlock || rule == RuleCustomDirect {
 		return true
 	}
-	if !f.hasAllow {
-		return true
+	if v, ok := f.overrides[rule]; ok {
+		return v
 	}
-	return f.allowList[rule]
+	if f.hasAllow {
+		return f.allowList[rule]
+	}
+	return !f.disabled[rule]
 }
 
 var acceptAllFilter = policyFilter{}
@@ -329,30 +343,68 @@ func LookupClientCustomRecord(records map[string]string, domain string) (string,
 
 // Match evaluates domain using global rules.
 func (m *Matcher) Match(domain string) (Action, string) {
-	return m.MatchForClient(domain, nil)
+	return m.MatchClient(domain, ClientPolicy{})
 }
 
 // MatchForClient evaluates domain using global rules plus optional per-client allowed policy list.
 func (m *Matcher) MatchForClient(domain string, clientPolicies []string) (Action, string) {
+	mode := "inherit"
+	if len(clientPolicies) > 0 {
+		mode = "only"
+	}
+	return m.MatchClient(domain, ClientPolicy{
+		PolicyMode:    mode,
+		AllowPolicies: clientPolicies,
+	})
+}
+
+func (m *Matcher) buildClientFilterLocked(cp ClientPolicy) policyFilter {
+	f := policyFilter{disabled: m.disabledRules}
+	mode := strings.ToLower(strings.TrimSpace(cp.PolicyMode))
+	if mode == "only" || (mode == "" && len(cp.AllowPolicies) > 0) {
+		f.hasAllow = true
+		f.allowList = make(map[string]bool, len(cp.AllowPolicies)*2)
+		for _, p := range cp.AllowPolicies {
+			f.allowList[p] = true
+			if _, name, ok := NormalizePolicyKey(p); ok {
+				f.allowList[name] = true
+			}
+		}
+	}
+	if len(cp.PolicyOverrides) > 0 {
+		f.overrides = make(map[string]bool, len(cp.PolicyOverrides)*2)
+		for k, v := range cp.PolicyOverrides {
+			f.overrides[k] = v
+			if _, name, ok := NormalizePolicyKey(k); ok {
+				f.overrides[name] = v
+			}
+		}
+	}
+	return f
+}
+
+// MatchClient evaluates domain using per-client custom domain lists, per-preset tri-state overrides, and global rules.
+func (m *Matcher) MatchClient(domain string, cp ClientPolicy) (Action, string) {
 	d := normalizeDomain(domain)
 	if d == "" {
 		return ActionDirect, "Direct"
 	}
 
+	if len(cp.CustomDirect) > 0 {
+		if _, ok := matchPatternInList(d, cp.CustomDirect); ok {
+			return ActionDirect, RuleClientCustomDir
+		}
+	}
+	if len(cp.CustomBlocked) > 0 {
+		if _, ok := matchPatternInList(d, cp.CustomBlocked); ok {
+			return ActionBlock, RuleClientCustomBlock
+		}
+	}
+
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	f := policyFilter{disabled: m.disabledRules}
-	if len(clientPolicies) > 0 {
-		f.hasAllow = true
-		f.allowList = make(map[string]bool, len(clientPolicies))
-		for _, p := range clientPolicies {
-			f.allowList[p] = true
-			if name, ok := PresetRuleKeys[p]; ok {
-				f.allowList[name] = true
-			}
-		}
-	}
+	f := m.buildClientFilterLocked(cp)
 
 	if rule, ok := m.direct.lookup(d, f); ok {
 		return ActionDirect, rule
@@ -363,11 +415,19 @@ func (m *Matcher) MatchForClient(domain string, clientPolicies []string) (Action
 	if rule, ok := m.realtime.lookup(d, f); ok {
 		return ActionDirect, rule
 	}
+	if len(cp.CustomProxied) > 0 {
+		if _, ok := matchPatternInList(d, cp.CustomProxied); ok {
+			return ActionProxy, RuleClientCustomProxy
+		}
+	}
 	proxiedRule, hasProxied := m.proxied.lookup(d, f)
 	if hasProxied && proxiedRule == RuleCustomProxy {
 		return ActionProxy, proxiedRule
 	}
-	if _, isDL := m.downloads.lookup(d, acceptAllFilter); isDL && !f.accept(RuleDownloads) {
+	if _, isDL := m.downloads.lookup(d, acceptAllFilter); isDL {
+		if f.accept(RuleDownloads) {
+			return ActionProxy, RuleDownloads
+		}
 		return ActionDirect, RuleDownloads
 	}
 	if hasProxied {
@@ -413,8 +473,20 @@ func NormalizeQueryDomain(raw string) string {
 	return normalizeDomain(s)
 }
 
-// EvaluateDetailed returns exact matching rule/pattern details plus all presets containing the domain.
+// EvaluateDetailed evaluates rawDomain with legacy clientPolicies slice compatibility.
 func (m *Matcher) EvaluateDetailed(rawDomain string, clientPolicies []string, clientCustomRecords map[string]string) EvalResult {
+	mode := "inherit"
+	if len(clientPolicies) > 0 {
+		mode = "only"
+	}
+	return m.EvaluateClientDetailed(rawDomain, ClientPolicy{
+		PolicyMode:    mode,
+		AllowPolicies: clientPolicies,
+	}, clientCustomRecords)
+}
+
+// EvaluateClientDetailed returns exact matching rule/pattern details for a client's full custom smart policy config.
+func (m *Matcher) EvaluateClientDetailed(rawDomain string, cp ClientPolicy, clientCustomRecords map[string]string) EvalResult {
 	d := NormalizeQueryDomain(rawDomain)
 	res := EvalResult{
 		Domain:      d,
@@ -427,6 +499,7 @@ func (m *Matcher) EvaluateDetailed(rawDomain string, clientPolicies []string, cl
 
 	presets := GetAllPresets()
 	m.mu.RLock()
+	flt := m.buildClientFilterLocked(cp)
 	for _, meta := range policyCatalogOrder {
 		if pat, ok := matchPatternInList(d, presets[meta.Name]); ok {
 			res.MatchingPresets = append(res.MatchingPresets, MatchingPreset{
@@ -434,7 +507,7 @@ func (m *Matcher) EvaluateDetailed(rawDomain string, clientPolicies []string, cl
 				Name:    meta.Name,
 				Action:  PresetAction(meta.Name),
 				Pattern: pat,
-				Enabled: !m.disabledRules[meta.Name],
+				Enabled: flt.accept(meta.Name),
 			})
 		}
 	}
@@ -462,7 +535,7 @@ func (m *Matcher) EvaluateDetailed(rawDomain string, clientPolicies []string, cl
 		return res
 	}
 
-	act, rule := m.MatchForClient(d, clientPolicies)
+	act, rule := m.MatchClient(d, cp)
 	res.MatchedRule = rule
 	switch act {
 	case ActionProxy:
@@ -474,6 +547,12 @@ func (m *Matcher) EvaluateDetailed(rawDomain string, clientPolicies []string, cl
 	}
 
 	switch rule {
+	case RuleClientCustomProxy:
+		res.MatchedPattern, _ = matchPatternInList(d, cp.CustomProxied)
+	case RuleClientCustomBlock:
+		res.MatchedPattern, _ = matchPatternInList(d, cp.CustomBlocked)
+	case RuleClientCustomDir:
+		res.MatchedPattern, _ = matchPatternInList(d, cp.CustomDirect)
 	case RuleCustomProxy:
 		res.MatchedPattern, _ = matchPatternInList(d, customProxied)
 	case RuleCustomBlock:

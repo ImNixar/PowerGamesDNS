@@ -1,5 +1,7 @@
 package matcher
 
+import "strings"
+
 // PresetRuleKeys maps config/API enable_* keys to human-readable preset display names.
 var PresetRuleKeys = map[string]string{
 	"enable_riot":            "Riot Games & Valorant",
@@ -137,6 +139,23 @@ func PresetExclusions(name string) []string {
 	default:
 		return nil
 	}
+}
+
+// NormalizePolicyKey resolves either a preset key ("enable_downloads") or display name ("Game & App Downloads").
+func NormalizePolicyKey(raw string) (canonicalKey, displayName string, ok bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", false
+	}
+	if name, exists := PresetRuleKeys[s]; exists {
+		return s, name, true
+	}
+	for k, name := range PresetRuleKeys {
+		if strings.EqualFold(name, s) || strings.EqualFold(k, s) {
+			return k, name, true
+		}
+	}
+	return "", "", false
 }
 
 // GetAllPresets returns all built-in policy preset domain lists.

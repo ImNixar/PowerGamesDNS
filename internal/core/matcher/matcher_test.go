@@ -67,4 +67,31 @@ func TestPresetDomainsAndEvaluateDetailed(t *testing.T) {
 	if recEv.Action != "CUSTOM_RECORD" || recEv.CustomRecordIP != "10.9.8.7" {
 		t.Fatalf("expected CUSTOM_RECORD override, got %+v", recEv)
 	}
+
+	// Per-user downloads override: User A can download, User B stays DIRECT, User A can disable Riot while inheriting others.
+	vipDownloads := ClientPolicy{
+		PolicyMode:      "inherit",
+		PolicyOverrides: map[string]bool{"enable_downloads": true, "enable_riot": false},
+		CustomProxied:   []string{"*.private-vpn.example"},
+		CustomDirect:    []string{"direct-only.epicgames.com"},
+		CustomBlocked:   []string{"ads.gaming.test"},
+	}
+	if a, r := m.MatchClient("lancache.steamcontent.com", vipDownloads); a != ActionProxy || r != RuleDownloads {
+		t.Fatalf("expected VIP downloads override -> PROXY, got %v (%s)", a, r)
+	}
+	if a, r := m.MatchClient("lancache.steamcontent.com", ClientPolicy{}); a != ActionDirect || r != RuleDownloads {
+		t.Fatalf("expected default user downloads -> DIRECT, got %v (%s)", a, r)
+	}
+	if a, _ := m.MatchClient("playvalorant.com", vipDownloads); a != ActionDirect {
+		t.Fatalf("expected per-user Riot disabled -> DIRECT, got %v", a)
+	}
+	if a, r := m.MatchClient("login.private-vpn.example", vipDownloads); a != ActionProxy || r != RuleClientCustomProxy {
+		t.Fatalf("expected per-client custom proxy, got %v (%s)", a, r)
+	}
+	if a, r := m.MatchClient("direct-only.epicgames.com", vipDownloads); a != ActionDirect || r != RuleClientCustomDir {
+		t.Fatalf("expected per-client custom direct, got %v (%s)", a, r)
+	}
+	if a, r := m.MatchClient("ads.gaming.test", vipDownloads); a != ActionBlock || r != RuleClientCustomBlock {
+		t.Fatalf("expected per-client custom block, got %v (%s)", a, r)
+	}
 }

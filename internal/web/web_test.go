@@ -343,4 +343,103 @@ func TestDashboardFullWorkflow(t *testing.T) {
 	if remoteSpecRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for authenticated dashboard session on /api/v1/openapi.json, got %d", remoteSpecRec.Code)
 	}
+
+	// 8. Per-client custom smart policies & every user setting configurable via Web, v1, and v2 APIs
+	if rec := call(http.MethodPost, "/api/policies", []byte(`{"key":"enable_downloads","enabled":false}`)); rec.Code != http.StatusOK {
+		t.Fatalf("disable global downloads failed: %d", rec.Code)
+	}
+
+	apiKey := ws.settings.GetAPIKey()
+	callV2 := func(method, path string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, "/"+adminPath+path, bytes.NewReader(body))
+		req.Header.Set("X-API-Key", apiKey)
+		req.RemoteAddr = "127.0.0.1:5555"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	v2CreateBody := []byte(`{
+		"display_name":"VIPDownloader",
+		"days":30,
+		"allowed_ips":["198.51.100.77"],
+		"enabled":true,
+		"quota_limit_gb":50,
+		"quota_reset_cycle":"monthly",
+		"policy_mode":"inherit",
+		"policy_overrides":{"enable_downloads":true,"enable_spotify":false},
+		"custom_proxied":["*.private-vip.gg"],
+		"custom_direct":["direct-only.epicgames.com"],
+		"custom_blocked":["sinkhole.test"],
+		"custom_records":{"vip.lan":"10.0.0.8"},
+		"sync_mode":"one_tap",
+		"note":"full settings via v2"
+	}`)
+	v2Add := callV2(http.MethodPost, "/api/v2/clients", v2CreateBody)
+	if v2Add.Code != http.StatusCreated {
+		t.Fatalf("v2 create client failed: %d %s", v2Add.Code, v2Add.Body.String())
+	}
+	var vipResp struct {
+		ID              string            `json:"id"`
+		PolicyMode      string            `json:"policy_mode"`
+		PolicyOverrides map[string]bool   `json:"policy_overrides"`
+		CustomProxied   []string          `json:"custom_proxied"`
+		CustomRecords   map[string]string `json:"custom_records"`
+	}
+	_ = json.Unmarshal(v2Add.Body.Bytes(), &vipResp)
+	if vipResp.PolicyMode != "inherit" || !vipResp.PolicyOverrides["enable_downloads"] || vipResp.PolicyOverrides["enable_spotify"] || len(vipResp.CustomProxied) != 1 || vipResp.CustomRecords["vip.lan"] != "10.0.0.8" {
+		t.Fatalf("unexpected v2 client DTO: %+v", vipResp)
+	}
+
+	stdAdd := call(http.MethodPost, "/api/clients/add", []byte(`{"name":"RegularUser","days":30,"policy_mode":"inherit"}`))
+	if stdAdd.Code != http.StatusCreated {
+		t.Fatalf("add standard user failed: %d %s", stdAdd.Code, stdAdd.Body.String())
+	}
+	var stdResp struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(stdAdd.Body.Bytes(), &stdResp)
+
+	// Verify VIP downloads -> PROXY while Standard user stays DIRECT!
+	vipDL := call(http.MethodPost, "/api/policies/test", []byte(`{"domain":"lancache.steamcontent.com","client_id":"`+vipResp.ID+`","probe":false}`))
+	if vipDL.Code != http.StatusOK || !strings.Contains(vipDL.Body.String(), `"PROXY"`) {
+		t.Fatalf("expected VIP downloads -> PROXY, got %d %s", vipDL.Code, vipDL.Body.String())
+	}
+	stdDL := call(http.MethodPost, "/api/policies/test", []byte(`{"domain":"lancache.steamcontent.com","client_id":"`+stdResp.ID+`","probe":false}`))
+	if stdDL.Code != http.StatusOK || !strings.Contains(stdDL.Body.String(), `"DIRECT"`) {
+		t.Fatalf("expected standard user downloads -> DIRECT, got %d %s", stdDL.Code, stdDL.Body.String())
+	}
+	vipCustProxy := call(http.MethodPost, "/api/policies/test", []byte(`{"domain":"play.private-vip.gg","client_id":"`+vipResp.ID+`","probe":false}`))
+	if vipCustProxy.Code != http.StatusOK || !strings.Contains(vipCustProxy.Body.String(), `Client Custom Proxy`) {
+		t.Fatalf("expected VIP custom proxy match, got %d %s", vipCustProxy.Code, vipCustProxy.Body.String())
+	}
+	vipCustBlk := call(http.MethodPost, "/api/policies/test", []byte(`{"domain":"sinkhole.test","client_id":"`+vipResp.ID+`","probe":false}`))
+	if vipCustBlk.Code != http.StatusOK || !strings.Contains(vipCustBlk.Body.String(), `"BLOCK"`) {
+		t.Fatalf("expected VIP custom block match, got %d %s", vipCustBlk.Code, vipCustBlk.Body.String())
+	}
+
+	// Patch every setting via v2 API (lifetime, allowlist mode, quota, sync, enabled, overrides, custom lists)
+	v2Patch := callV2(http.MethodPatch, "/api/v2/clients/"+vipResp.ID, []byte(`{
+		"lifetime":true,
+		"enabled":false,
+		"quota_limit_gb":100,
+		"quota_reset_cycle":"weekly",
+		"policy_mode":"only",
+		"policy_ids":["enable_riot","enable_downloads"],
+		"policy_overrides":{},
+		"custom_proxied":["v2-updated.gg"],
+		"note":"patched via v2"
+	}`))
+	if v2Patch.Code != http.StatusOK || !strings.Contains(v2Patch.Body.String(), `"policy_mode":"only"`) || !strings.Contains(v2Patch.Body.String(), `"enabled":false`) {
+		t.Fatalf("v2 patch client failed: %d %s", v2Patch.Code, v2Patch.Body.String())
+	}
+
+	// Also verify v1 client update + unknown preset key validation (400 Bad Request)
+	if bad := callV2(http.MethodPatch, "/api/v2/clients/"+vipResp.ID, []byte(`{"policy_overrides":{"nonexistent_preset":true}}`)); bad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for unknown policy override key, got %d %s", bad.Code, bad.Body.String())
+	}
+	if v1Put := callV2(http.MethodPut, "/api/v1/clients/"+vipResp.ID, []byte(`{"enabled":true,"policy_mode":"inherit","custom_blocked":["v1-blk.test"]}`)); v1Put.Code != http.StatusOK {
+		t.Fatalf("v1 put failed: %d %s", v1Put.Code, v1Put.Body.String())
+	}
 }

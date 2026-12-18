@@ -28,7 +28,12 @@ type v2ClientDTO struct {
 	QuotaExceeded   bool              `json:"quota_exceeded"`
 	QuotaResetCycle string            `json:"quota_reset_cycle,omitempty"`
 	NextQuotaReset  *time.Time        `json:"next_quota_reset,omitempty"`
+	PolicyMode      string            `json:"policy_mode,omitempty"`
+	PolicyOverrides map[string]bool   `json:"policy_overrides,omitempty"`
 	PolicyIDs       []string          `json:"policy_ids,omitempty"`
+	CustomProxied   []string          `json:"custom_proxied,omitempty"`
+	CustomDirect    []string          `json:"custom_direct,omitempty"`
+	CustomBlocked   []string          `json:"custom_blocked,omitempty"`
 	CustomRecords   map[string]string `json:"custom_records,omitempty"`
 	Note            string            `json:"note,omitempty"`
 	Enabled         bool              `json:"enabled"`
@@ -50,7 +55,12 @@ func (a *Router) toV2DTO(c database.Client, now time.Time) v2ClientDTO {
 		QuotaExceeded:   view.QuotaExceeded,
 		QuotaResetCycle: view.TrafficResetCycle,
 		NextQuotaReset:  view.NextTrafficReset,
+		PolicyMode:      view.PolicyMode,
+		PolicyOverrides: view.PolicyOverrides,
 		PolicyIDs:       view.CustomPolicies,
+		CustomProxied:   view.CustomProxied,
+		CustomDirect:    view.CustomDirect,
+		CustomBlocked:   view.CustomBlocked,
 		CustomRecords:   view.CustomRecords,
 		Note:            view.Note,
 		Enabled:         view.Enabled,
@@ -144,10 +154,17 @@ func (a *Router) handleV2Clients(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			DisplayName     string            `json:"display_name"`
 			Days            int               `json:"days"`
+			ExpiresAt       *time.Time        `json:"expires_at"`
 			AllowedIPs      []string          `json:"allowed_ips"`
+			Enabled         *bool             `json:"enabled"`
 			QuotaLimitGB    float64           `json:"quota_limit_gb"`
 			QuotaResetCycle string            `json:"quota_reset_cycle"`
+			PolicyMode      string            `json:"policy_mode"`
+			PolicyOverrides map[string]bool   `json:"policy_overrides"`
 			PolicyIDs       []string          `json:"policy_ids"`
+			CustomProxied   []string          `json:"custom_proxied"`
+			CustomDirect    []string          `json:"custom_direct"`
+			CustomBlocked   []string          `json:"custom_blocked"`
 			CustomRecords   map[string]string `json:"custom_records"`
 			Note            string            `json:"note"`
 			SyncMode        string            `json:"sync_mode"`
@@ -156,17 +173,20 @@ func (a *Router) handleV2Clients(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, http.StatusBadRequest, "Invalid Request", err.Error())
 			return
 		}
-		if req.Days < 0 || req.QuotaLimitGB < 0 {
-			writeProblem(w, http.StatusBadRequest, "Invalid Bounds", "days and quota_limit_gb must be >= 0")
-			return
-		}
 		c, err := a.clients.ProvisionClient(service.ProvisionRequest{
 			Name:              req.DisplayName,
 			Days:              req.Days,
+			ExpiresAt:         req.ExpiresAt,
 			AllowedIPs:        req.AllowedIPs,
+			Enabled:           req.Enabled,
 			TrafficLimitGB:    req.QuotaLimitGB,
 			TrafficResetCycle: req.QuotaResetCycle,
+			PolicyMode:        req.PolicyMode,
+			PolicyOverrides:   req.PolicyOverrides,
 			CustomPolicies:    req.PolicyIDs,
+			CustomProxied:     req.CustomProxied,
+			CustomDirect:      req.CustomDirect,
+			CustomBlocked:     req.CustomBlocked,
 			CustomRecords:     req.CustomRecords,
 			Note:              req.Note,
 			SyncMode:          req.SyncMode,
@@ -240,19 +260,23 @@ func (a *Router) handleV2ClientItem(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.WriteJSON(w, http.StatusOK, a.toV2DTO(*c, time.Now()))
 
-	case http.MethodPatch:
-		c, err := a.db.GetClient(id)
-		if err != nil {
-			writeProblem(w, httpx.ClientErrorStatus(err), "Not Found", err.Error())
-			return
-		}
+	case http.MethodPatch, http.MethodPut:
 		var req struct {
 			DisplayName     *string            `json:"display_name"`
+			UUID            *string            `json:"uuid"`
 			AllowedIPs      *[]string          `json:"allowed_ips"`
+			Days            *int               `json:"days"`
 			DaysToAdd       *int               `json:"days_to_add"`
+			ExpiresAt       *time.Time         `json:"expires_at"`
+			Lifetime        *bool              `json:"lifetime"`
 			QuotaLimitGB    *float64           `json:"quota_limit_gb"`
 			QuotaResetCycle *string            `json:"quota_reset_cycle"`
+			PolicyMode      *string            `json:"policy_mode"`
+			PolicyOverrides *map[string]bool   `json:"policy_overrides"`
 			PolicyIDs       *[]string          `json:"policy_ids"`
+			CustomProxied   *[]string          `json:"custom_proxied"`
+			CustomDirect    *[]string          `json:"custom_direct"`
+			CustomBlocked   *[]string          `json:"custom_blocked"`
 			CustomRecords   *map[string]string `json:"custom_records"`
 			Note            *string            `json:"note"`
 			Enabled         *bool              `json:"enabled"`
@@ -262,66 +286,32 @@ func (a *Router) handleV2ClientItem(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, http.StatusBadRequest, "Invalid Request", err.Error())
 			return
 		}
-		if req.DisplayName != nil && strings.TrimSpace(*req.DisplayName) != "" {
-			c.Name = strings.TrimSpace(*req.DisplayName)
-		}
-		if req.AllowedIPs != nil {
-			norm, nErr := service.NormalizeAllowedList(*req.AllowedIPs)
-			if nErr != nil {
-				writeProblem(w, http.StatusBadRequest, "Invalid IP/CIDR", nErr.Error())
-				return
-			}
-			c.AllowedIPs = norm
-		}
-		if req.DaysToAdd != nil && *req.DaysToAdd > 0 {
-			base := time.Now()
-			if c.ExpiresAt.After(base) {
-				base = c.ExpiresAt
-			}
-			c.ExpiresAt = base.AddDate(0, 0, *req.DaysToAdd)
-		}
-		if req.QuotaLimitGB != nil {
-			if *req.QuotaLimitGB < 0 {
-				writeProblem(w, http.StatusBadRequest, "Invalid Quota", "quota_limit_gb must be >= 0")
-				return
-			}
-			c.TrafficLimitGB = *req.QuotaLimitGB
-		}
-		if req.QuotaResetCycle != nil {
-			cyc, cycErr := service.NormalizeTrafficCycle(*req.QuotaResetCycle)
-			if cycErr != nil {
-				writeProblem(w, http.StatusBadRequest, "Invalid Cycle", cycErr.Error())
-				return
-			}
-			c.TrafficResetCycle = cyc
-			if cyc != "" && c.TrafficResetAnchor.IsZero() {
-				c.TrafficResetAnchor = time.Now()
-			}
-		}
-		if req.PolicyIDs != nil {
-			c.CustomPolicies = append([]string(nil), *req.PolicyIDs...)
-		}
-		if req.CustomRecords != nil {
-			c.CustomRecords = *req.CustomRecords
-		}
-		if req.Note != nil {
-			c.Note = strings.TrimSpace(*req.Note)
-		}
-		if req.Enabled != nil {
-			c.Enabled = *req.Enabled
-		}
-		if req.SyncMode != nil {
-			if *req.SyncMode == "one_tap" {
-				c.SyncMode = "one_tap"
-			} else {
-				c.SyncMode = "secret"
-			}
-		}
-		if err := a.clients.SaveAndReload(*c); err != nil {
-			writeProblem(w, http.StatusInternalServerError, "Save Failed", err.Error())
+		updated, uErr := a.clients.UpdateClient(id, service.UpdateClientRequest{
+			Name:              req.DisplayName,
+			UUID:              req.UUID,
+			Enabled:           req.Enabled,
+			AllowedIPs:        req.AllowedIPs,
+			Days:              req.Days,
+			DaysToAdd:         req.DaysToAdd,
+			ExpiresAt:         req.ExpiresAt,
+			Lifetime:          req.Lifetime,
+			TrafficLimitGB:    req.QuotaLimitGB,
+			TrafficResetCycle: req.QuotaResetCycle,
+			PolicyMode:        req.PolicyMode,
+			PolicyOverrides:   req.PolicyOverrides,
+			CustomPolicies:    req.PolicyIDs,
+			CustomProxied:     req.CustomProxied,
+			CustomDirect:      req.CustomDirect,
+			CustomBlocked:     req.CustomBlocked,
+			CustomRecords:     req.CustomRecords,
+			Note:              req.Note,
+			SyncMode:          req.SyncMode,
+		})
+		if uErr != nil {
+			writeProblem(w, httpx.ClientErrorStatus(uErr), "Update Failed", uErr.Error())
 			return
 		}
-		httpx.WriteJSON(w, http.StatusOK, a.toV2DTO(*c, time.Now()))
+		httpx.WriteJSON(w, http.StatusOK, a.toV2DTO(updated, time.Now()))
 
 	case http.MethodDelete:
 		if err := a.clients.DeleteClient(id); err != nil {
@@ -331,7 +321,7 @@ func (a *Router) handleV2ClientItem(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 
 	default:
-		httpx.WriteMethodNotAllowed(w, "GET, HEAD, PATCH, DELETE")
+		httpx.WriteMethodNotAllowed(w, "GET, HEAD, PUT, PATCH, DELETE")
 	}
 }
 

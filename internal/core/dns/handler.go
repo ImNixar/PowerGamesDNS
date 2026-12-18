@@ -240,8 +240,15 @@ func (h *Handler) ProcessQuery(r *dns.Msg, clientIP, proto, peerIP string) *dns.
 	action := matcher.ActionDirect
 	rule := "Direct"
 	if h.matcher != nil {
-		if activeClient != nil && len(activeClient.CustomPolicies) > 0 {
-			action, rule = h.matcher.MatchForClient(domain, activeClient.CustomPolicies)
+		if activeClient != nil {
+			action, rule = h.matcher.MatchClient(domain, matcher.ClientPolicy{
+				PolicyMode:      activeClient.PolicyMode,
+				AllowPolicies:   activeClient.CustomPolicies,
+				PolicyOverrides: activeClient.PolicyOverrides,
+				CustomProxied:   activeClient.CustomProxied,
+				CustomDirect:    activeClient.CustomDirect,
+				CustomBlocked:   activeClient.CustomBlocked,
+			})
 		} else {
 			action, rule = h.matcher.Match(domain)
 		}

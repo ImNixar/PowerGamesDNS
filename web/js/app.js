@@ -443,9 +443,23 @@
       if (st === 'expired') badge = '<span class="badge badge-bad">Expired</span>';
       if (st === 'quota') badge = '<span class="badge badge-warn">Quota</span>';
 
+      var policyBadges = [];
+      var ov = c.policy_overrides || {};
+      var ovKeys = Object.keys(ov);
+      if (ov.enable_downloads === true) policyBadges.push('<span class="badge badge-ok">Downloads ON</span>');
+      else if (ov.enable_downloads === false) policyBadges.push('<span class="badge badge-warn">Downloads OFF</span>');
+      var otherOv = ovKeys.filter(function (k) { return k !== 'enable_downloads'; }).length;
+      if (otherOv > 0) policyBadges.push('<span class="badge badge-info">' + otherOv + ' override' + (otherOv > 1 ? 's' : '') + '</span>');
+      if (c.policy_mode === 'only') policyBadges.push('<span class="badge badge-warn">Only: ' + ((c.custom_policies || []).length) + '</span>');
+      if ((c.custom_proxied && c.custom_proxied.length) || (c.custom_direct && c.custom_direct.length) || (c.custom_blocked && c.custom_blocked.length)) {
+        policyBadges.push('<span class="badge badge-info">Custom Domains</span>');
+      }
+
       var tr = document.createElement('tr');
       tr.innerHTML =
-        '<td><strong>' + esc(c.name) + '</strong><div class="stat-sub">' + esc(c.sync_mode || 'secret') + (c.note ? ' • ' + esc(c.note) : '') + '</div></td>' +
+        '<td><strong>' + esc(c.name) + '</strong><div class="stat-sub">' + esc(c.sync_mode || 'secret') + (c.note ? ' • ' + esc(c.note) : '') + '</div>' +
+          (policyBadges.length ? '<div class="row" style="gap:4px;margin-top:4px">' + policyBadges.join('') + '</div>' : '') +
+        '</td>' +
         '<td><code>' + esc((c.allowed_ips || []).join(', ') || 'None') + '</code></td>' +
         '<td>' + quotaHtml + '</td>' +
         '<td>' + expStr + '</td>' +
@@ -563,6 +577,8 @@
     if (cfgCache && cfgCache.subscription) {
       document.getElementById('nc-sync').value = cfgCache.subscription.default_sync_mode || 'secret';
     }
+    document.getElementById('nc-policy-mode').value = 'inherit';
+    document.getElementById('nc-allow-downloads').checked = false;
     document.getElementById('add-client-modal').classList.add('open');
   });
   document.getElementById('close-add-client').addEventListener('click', function () { document.getElementById('add-client-modal').classList.remove('open'); });
@@ -571,23 +587,32 @@
     btn.disabled = true;
     try {
       var ips = document.getElementById('nc-ips').value.split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+      var polMode = document.getElementById('nc-policy-mode').value || 'inherit';
+      var allowDL = document.getElementById('nc-allow-downloads').checked;
+      var payload = {
+        name: document.getElementById('nc-name').value.trim(),
+        allowed_ips: ips,
+        days: parseInt(document.getElementById('nc-days').value || '30', 10),
+        traffic_limit_gb: parseFloat(document.getElementById('nc-quota').value || '0'),
+        traffic_reset_cycle: document.getElementById('nc-cycle').value,
+        sync_mode: document.getElementById('nc-sync').value,
+        policy_mode: polMode,
+        note: document.getElementById('nc-note').value.trim()
+      };
+      if (allowDL) {
+        payload.policy_overrides = { enable_downloads: true };
+        if (polMode === 'only') payload.custom_policies = ['enable_downloads'];
+      }
       var created = await apiJSON('/api/clients/add', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: document.getElementById('nc-name').value.trim(),
-          allowed_ips: ips,
-          days: parseInt(document.getElementById('nc-days').value || '30', 10),
-          traffic_limit_gb: parseFloat(document.getElementById('nc-quota').value || '0'),
-          traffic_reset_cycle: document.getElementById('nc-cycle').value,
-          sync_mode: document.getElementById('nc-sync').value,
-          note: document.getElementById('nc-note').value.trim()
-        })
+        body: JSON.stringify(payload)
       });
       document.getElementById('add-client-modal').classList.remove('open');
       document.getElementById('nc-name').value = '';
       document.getElementById('nc-ips').value = '';
       document.getElementById('nc-note').value = '';
+      document.getElementById('nc-allow-downloads').checked = false;
       toast('Subscriber created', 'ok');
       await loadClients();
       showClientCard(created);
@@ -596,6 +621,51 @@
   });
 
   // Edit Client Modal
+  var ecPolicyState = { mode: 'inherit', allow: {}, overrides: {} };
+
+  function renderEditClientPolicies() {
+    var polBox = document.getElementById('ec-policies');
+    var q = (document.getElementById('ec-pol-search').value || '').toLowerCase();
+    var mode = ecPolicyState.mode;
+    polBox.innerHTML = '';
+
+    var ordered = policiesCache.slice().sort(function (a, b) {
+      if (a.key === 'enable_downloads') return -1;
+      if (b.key === 'enable_downloads') return 1;
+      return 0;
+    });
+
+    ordered.forEach(function (p) {
+      var hay = (p.name + ' ' + p.category + ' ' + (p.domains || []).join(' ')).toLowerCase();
+      if (q && hay.indexOf(q) < 0) return;
+
+      var val = '';
+      if (ecPolicyState.overrides[p.key] === true) val = 'on';
+      else if (ecPolicyState.overrides[p.key] === false) val = 'off';
+      else if (mode === 'only' && ecPolicyState.allow[p.key]) val = 'allow';
+
+      var row = document.createElement('div');
+      row.className = 'rule-row';
+      row.innerHTML =
+        '<div style="min-width:0;flex:1">' +
+          '<div class="row" style="gap:6px"><strong style="font-size:.82rem">' + esc(p.name) + '</strong>' +
+            '<span class="badge ' + (p.enabled ? 'badge-ok' : 'badge-bad') + '">Global: ' + (p.enabled ? 'ON' : 'OFF') + '</span>' +
+          '</div>' +
+          '<div class="stat-sub">' + esc(p.category) + ' • ' + p.domain_count + ' rules</div>' +
+        '</div>' +
+        '<select data-ec-pol="' + esc(p.key) + '" style="width:175px;flex-shrink:0;padding:6px 8px;font-size:.8rem">' +
+          (mode === 'only'
+            ? ('<option value=""' + (val === '' ? ' selected' : '') + '>Not Allowed</option>' +
+               '<option value="allow"' + (val === 'allow' || val === 'on' ? ' selected' : '') + '>Allow Preset</option>' +
+               '<option value="off"' + (val === 'off' ? ' selected' : '') + '>Force OFF</option>')
+            : ('<option value=""' + (val === '' ? ' selected' : '') + '>Inherit Global</option>' +
+               '<option value="on"' + (val === 'on' ? ' selected' : '') + '>Force Enable (ON)</option>' +
+               '<option value="off"' + (val === 'off' ? ' selected' : '') + '>Force Disable (OFF)</option>')) +
+        '</select>';
+      polBox.appendChild(row);
+    });
+  }
+
   async function openEditClientModal(c) {
     if (policiesCache.length === 0) {
       try {
@@ -611,7 +681,11 @@
     document.getElementById('ec-cycle').value = c.traffic_reset_cycle || '';
     document.getElementById('ec-sync').value = c.sync_mode || 'secret';
     document.getElementById('ec-enabled').checked = !!c.enabled;
+    document.getElementById('ec-lifetime').checked = false;
     document.getElementById('ec-note').value = c.note || '';
+    document.getElementById('ec-custom-proxied').value = (c.custom_proxied || []).join('\n');
+    document.getElementById('ec-custom-direct').value = (c.custom_direct || []).join('\n');
+    document.getElementById('ec-custom-blocked').value = (c.custom_blocked || []).join('\n');
 
     var recs = [];
     if (c.custom_records) {
@@ -619,19 +693,40 @@
     }
     document.getElementById('ec-records').value = recs.join('\n');
 
-    var selected = {};
-    (c.custom_policies || []).forEach(function (p) { selected[p] = true; });
-    var polBox = document.getElementById('ec-policies');
-    polBox.innerHTML = '';
-    policiesCache.forEach(function (p) {
-      var lbl = document.createElement('label');
-      lbl.className = 'check-item';
-      var chk = !!(selected[p.key] || selected[p.name]);
-      lbl.innerHTML = '<input type="checkbox" value="' + esc(p.key) + '"' + (chk ? ' checked' : '') + '> <span>' + esc(p.name) + '</span>';
-      polBox.appendChild(lbl);
+    var effMode = c.policy_mode || ((c.custom_policies && c.custom_policies.length) ? 'only' : 'inherit');
+    ecPolicyState = { mode: effMode, allow: {}, overrides: {} };
+    (c.custom_policies || []).forEach(function (p) {
+      var found = policiesCache.find(function (x) { return x.key === p || x.name === p; });
+      ecPolicyState.allow[found ? found.key : p] = true;
     });
+    if (c.policy_overrides) {
+      Object.keys(c.policy_overrides).forEach(function (k) {
+        var found = policiesCache.find(function (x) { return x.key === k || x.name === k; });
+        ecPolicyState.overrides[found ? found.key : k] = !!c.policy_overrides[k];
+      });
+    }
+    document.getElementById('ec-policy-mode').value = effMode;
+    document.getElementById('ec-pol-search').value = '';
+    renderEditClientPolicies();
     document.getElementById('edit-client-modal').classList.add('open');
   }
+
+  document.getElementById('ec-policy-mode').addEventListener('change', function (e) {
+    ecPolicyState.mode = e.target.value;
+    renderEditClientPolicies();
+  });
+  document.getElementById('ec-pol-search').addEventListener('input', renderEditClientPolicies);
+  document.getElementById('ec-policies').addEventListener('change', function (e) {
+    var key = e.target.dataset.ecPol;
+    if (!key) return;
+    var v = e.target.value;
+    delete ecPolicyState.overrides[key];
+    delete ecPolicyState.allow[key];
+    if (v === 'on') ecPolicyState.overrides[key] = true;
+    else if (v === 'off') ecPolicyState.overrides[key] = false;
+    else if (v === 'allow') ecPolicyState.allow[key] = true;
+  });
+
   document.getElementById('close-edit-client').addEventListener('click', function () { document.getElementById('edit-client-modal').classList.remove('open'); });
   document.getElementById('submit-edit-client').addEventListener('click', async function (e) {
     var btn = e.currentTarget;
@@ -640,9 +735,17 @@
       var id = document.getElementById('ec-id').value;
       var ips = document.getElementById('ec-ips').value.split(/[\n,]+/).map(function (s) { return s.trim(); }).filter(Boolean);
       var pols = [];
-      document.querySelectorAll('#ec-policies input:checked').forEach(function (el) { pols.push(el.value); });
+      if (ecPolicyState.mode === 'only') {
+        Object.keys(ecPolicyState.allow).forEach(function (k) { if (ecPolicyState.allow[k]) pols.push(k); });
+        Object.keys(ecPolicyState.overrides).forEach(function (k) {
+          if (ecPolicyState.overrides[k] === true && pols.indexOf(k) < 0) pols.push(k);
+        });
+      }
+      var lines = function (elId) {
+        return document.getElementById(elId).value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+      };
       var recs = {};
-      document.getElementById('ec-records').value.split('\n').forEach(function (line) {
+      lines('ec-records').forEach(function (line) {
         var idx = line.indexOf('=');
         if (idx > 0) recs[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
       });
@@ -653,11 +756,17 @@
           name: document.getElementById('ec-name').value.trim(),
           allowed_ips: ips,
           days_to_add: parseInt(document.getElementById('ec-days-add').value || '0', 10),
+          lifetime: document.getElementById('ec-lifetime').checked,
           traffic_limit_gb: parseFloat(document.getElementById('ec-quota').value || '0'),
           traffic_reset_cycle: document.getElementById('ec-cycle').value,
           sync_mode: document.getElementById('ec-sync').value,
           enabled: document.getElementById('ec-enabled').checked,
+          policy_mode: ecPolicyState.mode,
+          policy_overrides: ecPolicyState.overrides,
           custom_policies: pols,
+          custom_proxied: lines('ec-custom-proxied'),
+          custom_direct: lines('ec-custom-direct'),
+          custom_blocked: lines('ec-custom-blocked'),
           custom_records: recs,
           note: document.getElementById('ec-note').value.trim()
         })

@@ -44,7 +44,12 @@ type encClient struct {
 	TotalQueries       uint64            `json:"total_queries"`
 	Enabled            bool              `json:"enabled"`
 	Note               string            `json:"note"`
+	PolicyMode         string            `json:"policy_mode,omitempty"`
+	PolicyOverrides    map[string]bool   `json:"policy_overrides,omitempty"`
 	CustomPolicies     []string          `json:"custom_policies,omitempty"`
+	CustomProxied      []string          `json:"custom_proxied,omitempty"`
+	CustomDirect       []string          `json:"custom_direct,omitempty"`
+	CustomBlocked      []string          `json:"custom_blocked,omitempty"`
 	CustomRecords      map[string]string `json:"custom_records,omitempty"`
 	SyncMode           string            `json:"sync_mode,omitempty"`
 	TrafficResetCycle  string            `json:"traffic_reset_cycle,omitempty"`
@@ -94,7 +99,12 @@ func (d *DB) sealClient(c Client) ([]byte, error) {
 		TotalQueries:       c.TotalQueries,
 		Enabled:            c.Enabled,
 		Note:               c.Note,
+		PolicyMode:         c.PolicyMode,
+		PolicyOverrides:    copyBoolMap(c.PolicyOverrides),
 		CustomPolicies:     append([]string(nil), c.CustomPolicies...),
+		CustomProxied:      append([]string(nil), c.CustomProxied...),
+		CustomDirect:       append([]string(nil), c.CustomDirect...),
+		CustomBlocked:      append([]string(nil), c.CustomBlocked...),
 		CustomRecords:      copyStringMap(c.CustomRecords),
 		SyncMode:           c.SyncMode,
 		TrafficResetCycle:  c.TrafficResetCycle,
@@ -180,7 +190,12 @@ func (d *DB) openClient(raw []byte) (Client, bool, error) {
 		TotalQueries:       ec.TotalQueries,
 		Enabled:            ec.Enabled,
 		Note:               ec.Note,
+		PolicyMode:         ec.PolicyMode,
+		PolicyOverrides:    copyBoolMap(ec.PolicyOverrides),
 		CustomPolicies:     append([]string(nil), ec.CustomPolicies...),
+		CustomProxied:      append([]string(nil), ec.CustomProxied...),
+		CustomDirect:       append([]string(nil), ec.CustomDirect...),
+		CustomBlocked:      append([]string(nil), ec.CustomBlocked...),
 		CustomRecords:      copyStringMap(ec.CustomRecords),
 		RegisterSecret:     regSecret,
 		SyncMode:           ec.SyncMode,
@@ -530,6 +545,17 @@ func copyStringMap(src map[string]string) map[string]string {
 		return nil
 	}
 	dst := make(map[string]string, len(src))
+	for k, v := range src {
+		dst[k] = v
+	}
+	return dst
+}
+
+func copyBoolMap(src map[string]bool) map[string]bool {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]bool, len(src))
 	for k, v := range src {
 		dst[k] = v
 	}

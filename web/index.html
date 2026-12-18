@@ -432,6 +432,18 @@
         </label>
       </div>
       <label>Operator Note <input id="nc-note" placeholder="Optional note"></label>
+      <div class="row">
+        <label style="flex:1">Smart Policy Mode
+          <select id="nc-policy-mode">
+            <option value="inherit">Inherit Global + Overrides (Default)</option>
+            <option value="only">Allowlist Only (Restrict Presets)</option>
+          </select>
+        </label>
+        <label class="row" style="flex:1;color:var(--text);padding-top:18px;display:flex">
+          <input type="checkbox" id="nc-allow-downloads">
+          <span>Allow Game Downloads (Override)</span>
+        </label>
+      </div>
       <div class="row" style="justify-content:flex-end;margin-top:6px">
         <button class="btn btn-primary" id="submit-add-client">Create Subscriber</button>
       </div>
@@ -470,10 +482,32 @@
           </select>
         </label>
       </div>
-      <label class="row" style="color:var(--text)"><input type="checkbox" id="ec-enabled"> Account Enabled</label>
-      <label>Per-Client Allowed Policies (leave all unchecked = inherit all global)</label>
-      <div id="ec-policies" class="check-list"></div>
-      <label>Per-Client Custom DNS Overrides (domain=ip per line) <textarea id="ec-records" rows="3" placeholder="my.lan=192.168.1.50"></textarea></label>
+      <div class="row">
+        <label class="row" style="flex:1;color:var(--text);display:flex"><input type="checkbox" id="ec-enabled"> Account Enabled</label>
+        <label class="row" style="flex:1;color:var(--text);display:flex"><input type="checkbox" id="ec-lifetime"> Set Lifetime (No Expiry)</label>
+      </div>
+      <label>Per-Customer Smart Policy Mode
+        <select id="ec-policy-mode">
+          <option value="inherit">Inherit Global + Per-User Overrides (Recommended)</option>
+          <option value="only">Allowlist Only (Only Selected Presets Active)</option>
+        </select>
+      </label>
+      <div>
+        <div class="row-between" style="margin-bottom:6px">
+          <span class="stat-sub">Per-Customer Preset Overrides (e.g. allow Game &amp; App Downloads for this user only)</span>
+        </div>
+        <input id="ec-pol-search" placeholder="Filter presets (e.g. Downloads, Riot, AdBlock)..." style="margin-bottom:6px">
+        <div id="ec-policies" class="rules-scroll" style="max-height:220px"></div>
+      </div>
+      <details>
+        <summary style="cursor:pointer;font-size:.84rem;color:var(--accent);font-weight:600;padding:4px 0">Per-Customer Custom Domain Lists &amp; DNS Records</summary>
+        <div class="form-grid" style="margin-top:8px">
+          <label>Customer Custom Proxied Domains (one per line) <textarea id="ec-custom-proxied" rows="2" placeholder="private-server.gg&#10;*.vip-game.com"></textarea></label>
+          <label>Customer Custom Direct Domains (one per line) <textarea id="ec-custom-direct" rows="2" placeholder="direct-cdn.net"></textarea></label>
+          <label>Customer Custom Blocked Domains (one per line) <textarea id="ec-custom-blocked" rows="2" placeholder="tiktok.com"></textarea></label>
+          <label>Per-Client Custom A/AAAA DNS Overrides (domain=ip per line) <textarea id="ec-records" rows="2" placeholder="my.lan=192.168.1.50"></textarea></label>
+        </div>
+      </details>
       <label>Operator Note <input id="ec-note"></label>
       <div class="row" style="justify-content:flex-end;margin-top:6px">
         <button class="btn btn-primary" id="submit-edit-client">Save Changes</button>

@@ -90,4 +90,35 @@ func TestHandlerACLRFC8914ProxyAndClientCustomRecord(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 without DoH token, got %d", rec.Code)
 	}
+
+	// 6. Per-user custom smart policy: User VIP has downloads enabled while default Player1 does not.
+	acc.clients["198.51.100.11"] = &database.Client{
+		ID:              "c2",
+		Name:            "VIP",
+		Enabled:         true,
+		PolicyMode:      "inherit",
+		PolicyOverrides: map[string]bool{"enable_downloads": true},
+		CustomBlocked:   []string{"blockme.example"},
+	}
+	reqDL := new(dns.Msg)
+	reqDL.SetQuestion("lancache.steamcontent.com.", dns.TypeA)
+	respVIP := h.ProcessQuery(reqDL, "198.51.100.11", "UDP", "198.51.100.11")
+	if respVIP == nil || respVIP.Rcode != dns.RcodeSuccess || len(respVIP.Answer) != 1 {
+		t.Fatalf("expected VIP downloads query to be proxied, got %v", respVIP)
+	}
+	if a, ok := respVIP.Answer[0].(*dns.A); !ok || a.A.String() != "203.0.113.50" {
+		t.Fatalf("expected VIP downloads -> 203.0.113.50, got %v", respVIP.Answer[0])
+	}
+	// Default Player1 stays direct (falls past proxy -> SERVFAIL because stub has nil upstreams).
+	respDef := h.ProcessQuery(reqDL, "198.51.100.10", "UDP", "198.51.100.10")
+	if respDef == nil || respDef.Rcode != dns.RcodeServerFailure {
+		t.Fatalf("expected default client downloads to NOT proxy (direct path with nil upstream = SERVFAIL), got %v", respDef)
+	}
+	// Per-user custom block overrides cleanly for VIP only.
+	reqBlk := new(dns.Msg)
+	reqBlk.SetQuestion("blockme.example.", dns.TypeA)
+	respBlk := h.ProcessQuery(reqBlk, "198.51.100.11", "UDP", "198.51.100.11")
+	if respBlk == nil || len(respBlk.Answer) != 1 || respBlk.Answer[0].(*dns.A).A.String() != "0.0.0.0" {
+		t.Fatalf("expected per-user custom block 0.0.0.0, got %v", respBlk)
+	}
 }
