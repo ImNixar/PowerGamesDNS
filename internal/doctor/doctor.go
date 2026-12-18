@@ -34,14 +34,11 @@ func Run(dnsPort, webPort int, certPath string) []CheckResult {
 		if cmdOut, err := exec.Command("systemctl", "is-active", "systemd-resolved").Output(); err == nil {
 			state := strings.TrimSpace(string(cmdOut))
 			if state == "active" {
-				// Check if stub listener still occupies 127.0.0.53:53
-				c, dErr := net.DialTimeout("tcp", "127.0.0.53:53", 300*time.Millisecond)
-				if dErr == nil {
-					_ = c.Close()
+				if isResolvedStubBound() {
 					out = append(out, CheckResult{
 						Name:   "systemd-resolved Stub",
 						OK:     false,
-						Detail: "127.0.0.53:53 is occupied; set DNSStubListener=no in /etc/systemd/resolved.conf.d/",
+						Detail: "127.0.0.53:53 is explicitly bound; set DNSStubListener=no in /etc/systemd/resolved.conf.d/",
 					})
 				} else {
 					out = append(out, CheckResult{Name: "systemd-resolved Stub", OK: true, Detail: "Stub listener disabled (port 53 free)"})
@@ -95,4 +92,19 @@ func Run(dnsPort, webPort int, certPath string) []CheckResult {
 		})
 	}
 	return out
+}
+
+// isResolvedStubBound checks /proc/net/tcp for an explicit listener bound to 127.0.0.53:53 (3500007F:0035).
+func isResolvedStubBound() bool {
+	raw, err := os.ReadFile("/proc/net/tcp")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 4 && fields[3] == "0A" && strings.EqualFold(fields[1], "3500007F:0035") {
+			return true
+		}
+	}
+	return false
 }

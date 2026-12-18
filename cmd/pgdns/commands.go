@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ImNixar/PowerGamesDNS/internal/control"
+	"github.com/ImNixar/PowerGamesDNS/internal/database"
 	"github.com/ImNixar/PowerGamesDNS/internal/doctor"
 	"github.com/ImNixar/PowerGamesDNS/internal/service"
 	"github.com/ImNixar/PowerGamesDNS/internal/tui"
@@ -34,7 +35,7 @@ func dispatchPreDBCommand(args []string, daemonMode, serverMode bool, configPath
 	case "status":
 		return true, runStatusCommand(configPath)
 	case "doctor":
-		return true, runDoctorCommand()
+		return true, runDoctorCommand(configPath)
 	case "flush":
 		ctl := control.NewClient(control.DefaultSocketPath)
 		if err := ctl.FlushCache(); err != nil {
@@ -65,9 +66,28 @@ Usage:
 `, version.Display())
 }
 
-func runDoctorCommand() error {
+func runDoctorCommand(configPath string) error {
 	fmt.Println("Running PowerGamesDNS Doctor...")
-	checks := doctor.Run(53, 8080, "")
+	srv := database.ServerSettings{WebPort: 8080}
+	dnsCfg := database.DNSSettings{Port: 53}
+	sniCfg := database.SNIProxySettings{}
+	tlsCfg := database.TLSSettings{}
+	accCfg := database.AccessConfig{}
+	_, _ = applyConfigFile(configPath, &srv, &dnsCfg, &sniCfg, &tlsCfg, &accCfg)
+
+	if st, err := control.NewClient(control.DefaultSocketPath).Status(); err == nil && st.WebPort > 0 {
+		srv.WebPort = st.WebPort
+		if st.Domain != "" {
+			tlsCfg.Domain = st.Domain
+		}
+	}
+
+	certFile := ""
+	if tlsCfg.Domain != "" {
+		certFile = filepath.Join(filepath.Dir(configPath), "certs", tlsCfg.Domain+".crt")
+	}
+
+	checks := doctor.Run(dnsCfg.Port, srv.WebPort, certFile)
 	allOK := true
 	for _, c := range checks {
 		tag := "[PASS]"

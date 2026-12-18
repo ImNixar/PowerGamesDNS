@@ -258,6 +258,7 @@ func (s *Server) RebindTLS() error {
 	s.mu.Lock()
 	oldDoT := s.dotServer
 	oldDoH := s.dohServer
+	oldDoHLn := s.dohListener
 	s.dotServer = nil
 	s.dohServer = nil
 	s.dohListener = nil
@@ -270,6 +271,9 @@ func (s *Server) RebindTLS() error {
 	}
 	if oldDoH != nil {
 		_ = oldDoH.Shutdown(ctx)
+	}
+	if oldDoHLn != nil {
+		_ = oldDoHLn.Close()
 	}
 	if s.tlsConfig == nil {
 		return nil
@@ -290,6 +294,7 @@ func (s *Server) Stop() {
 	tcp := s.tcpServer
 	dot := s.dotServer
 	doh := s.dohServer
+	dohLn := s.dohListener
 	s.udpServer = nil
 	s.tcpServer = nil
 	s.dotServer = nil
@@ -308,5 +313,8 @@ func (s *Server) Stop() {
 	}
 	if doh != nil {
 		_ = doh.Shutdown(ctx)
+	}
+	if dohLn != nil {
+		_ = dohLn.Close()
 	}
 }
