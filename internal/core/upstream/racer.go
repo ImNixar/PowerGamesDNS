@@ -229,8 +229,14 @@ func parseUpstreamTarget(raw string) (upstreamTarget, bool) {
 
 	if strings.HasPrefix(s, "https://") {
 		u, err := url.Parse(s)
-		if err != nil || u.Host == "" {
+		if err != nil || u.Host == "" || !validUpstreamHost(u.Hostname()) {
 			return upstreamTarget{}, false
+		}
+		if p := u.Port(); p != "" {
+			pnum, pErr := strconv.Atoi(p)
+			if pErr != nil || pnum < 1 || pnum > 65535 {
+				return upstreamTarget{}, false
+			}
 		}
 		return upstreamTarget{raw: s, proto: protoDoH, dohURL: s}, true
 	}
@@ -262,10 +268,21 @@ func parseUpstreamTarget(raw string) (upstreamTarget, bool) {
 }
 
 func normalizeHostPort(s, defaultPort string) (hostPort, host string, ok bool) {
+	if strings.ContainsAny(s, " \t\r\n/\\") {
+		return "", "", false
+	}
 	h, port, err := net.SplitHostPort(s)
 	if err != nil {
-		h = strings.Trim(s, "[]")
-		port = defaultPort
+		if ip := net.ParseIP(strings.Trim(s, "[]")); ip != nil && (!strings.ContainsAny(s, "[]") || (strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]"))) {
+			h = ip.String()
+			port = defaultPort
+		} else {
+			if strings.ContainsAny(s, ":[]") {
+				return "", "", false
+			}
+			h = s
+			port = defaultPort
+		}
 	}
 	pnum, err := strconv.Atoi(port)
 	if err != nil || pnum < 1 || pnum > 65535 {
@@ -279,12 +296,19 @@ func normalizeHostPort(s, defaultPort string) (hostPort, host string, ok bool) {
 
 func validUpstreamHost(host string) bool {
 	if ip := net.ParseIP(host); ip != nil {
-		return true
+		return !ip.IsUnspecified()
 	}
 	if len(host) == 0 || len(host) > 253 {
 		return false
 	}
-	labels := strings.Split(strings.TrimSuffix(host, "."), ".")
+	trimmed := strings.TrimSuffix(host, ".")
+	if trimmed == "" || strings.HasPrefix(trimmed, ".") || strings.Contains(trimmed, "..") {
+		return false
+	}
+	labels := strings.Split(trimmed, ".")
+	if len(labels) < 2 {
+		return false
+	}
 	for _, lbl := range labels {
 		if len(lbl) == 0 || len(lbl) > 63 {
 			return false
@@ -296,12 +320,24 @@ func validUpstreamHost(host string) bool {
 			ch := lbl[i]
 			isAZ := (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
 			is09 := ch >= '0' && ch <= '9'
-			if !isAZ && !is09 && ch != '-' && ch != '_' {
+			if !isAZ && !is09 && ch != '-' {
 				return false
 			}
 		}
 	}
-	return true
+	tld := labels[len(labels)-1]
+	if len(tld) < 2 {
+		return false
+	}
+	hasLetter := false
+	for i := 0; i < len(tld); i++ {
+		ch := tld[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') {
+			hasLetter = true
+			break
+		}
+	}
+	return hasLetter
 }
 
 // Exchange resolves req using hedged racing, full parallel racing, or sequential fallback.

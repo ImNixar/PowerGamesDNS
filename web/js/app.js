@@ -331,14 +331,17 @@
     } catch (e) { toast(e.message, 'err'); }
   });
 
-  document.getElementById('upstream-tbody').addEventListener('click', async function (e) {
+  document.getElementById('upstream-tbody').addEventListener('click', function (e) {
     var btn = e.target.closest('button[data-del-up]');
     if (!btn) return;
-    try {
-      await apiJSON('/api/upstreams/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ address: btn.dataset.delUp }) });
-      toast('Upstream removed', 'ok');
-      refreshStats();
-    } catch (err) { toast(err.message, 'err'); }
+    var addr = btn.dataset.delUp;
+    openConfirm('Remove Upstream', 'Remove ' + addr + ' from upstream resolvers?', async function () {
+      try {
+        await apiJSON('/api/upstreams/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ address: addr }) });
+        toast('Upstream removed', 'ok');
+        refreshStats();
+      } catch (err) { toast(err.message, 'err'); }
+    });
   });
 
   // Overview Buttons
@@ -483,7 +486,9 @@
     activeCardClient = c;
     var origin = (cfgCache && cfgCache.subscription_origin) || location.origin;
     var portal = origin + '/sub/' + c.token;
-    document.getElementById('card-portal-link').textContent = portal;
+    var linkEl = document.getElementById('card-portal-link');
+    linkEl.textContent = portal;
+    linkEl.href = portal;
     document.getElementById('card-secret-val').textContent = c.register_secret || 'N/A (1-Tap Mode)';
     document.getElementById('card-qr').src = '/sub/' + c.token + '/qr/portal.svg';
     renderCardText();
@@ -521,15 +526,17 @@
   document.getElementById('card-lang-fa').addEventListener('click', function () { activeCardLang = 'fa'; renderCardText(); });
   document.getElementById('copy-card-btn').addEventListener('click', function () { copyText(document.getElementById('card-text').value, 'Access card'); });
   document.getElementById('close-card-modal').addEventListener('click', function () { document.getElementById('card-modal').classList.remove('open'); });
-  document.getElementById('card-secret-rot-btn').addEventListener('click', async function () {
+  document.getElementById('card-secret-rot-btn').addEventListener('click', function () {
     if (!activeCardClient) return;
-    try {
-      var updated = await apiJSON('/api/clients/' + activeCardClient.id + '/regenerate-register-secret', { method: 'POST' });
-      activeCardClient = updated;
-      showClientCard(updated);
-      loadClients();
-      toast('Registration secret rotated', 'ok');
-    } catch (e) { toast(e.message, 'err'); }
+    openConfirm('Rotate Registration Secret', 'Generate a new registration secret for ' + activeCardClient.name + '?', async function () {
+      try {
+        var updated = await apiJSON('/api/clients/' + activeCardClient.id + '/regenerate-register-secret', { method: 'POST' });
+        activeCardClient = updated;
+        showClientCard(updated);
+        loadClients();
+        toast('Registration secret rotated', 'ok');
+      } catch (e) { toast(e.message, 'err'); }
+    });
   });
 
   // Add Client Modal
@@ -853,6 +860,7 @@
   document.getElementById('open-swagger-btn').addEventListener('click', function () { window.open(ADMIN_BASE + '/api/v1/docs', '_blank'); });
   document.getElementById('open-rotate-key-btn').addEventListener('click', function () { document.getElementById('rotate-key-modal').classList.add('open'); });
   document.getElementById('close-rk-modal').addEventListener('click', function () { document.getElementById('rotate-key-modal').classList.remove('open'); });
+  document.getElementById('cancel-rk-modal').addEventListener('click', function () { document.getElementById('rotate-key-modal').classList.remove('open'); });
   document.getElementById('submit-rk-modal').addEventListener('click', async function () {
     try {
       var res = await apiJSON('/api/settings/regenerate-api-key', {
@@ -1022,6 +1030,10 @@
   });
 
   document.getElementById('save-ldap-btn').addEventListener('click', async function () {
+    if (document.getElementById('ldap-enabled').checked && !document.getElementById('ldap-url').value.trim()) {
+      toast('LDAP Server URL is required when LDAP is enabled', 'err');
+      return;
+    }
     try {
       await apiJSON('/api/auth/ldap', {
         method: 'POST',

@@ -94,7 +94,7 @@
             <button class="btn btn-primary btn-sm" id="up-add-btn" data-i18n="btn_add_upstream">Add Upstream</button>
           </div>
           <div style="overflow-x:auto">
-            <table>
+            <table class="table-compact">
               <thead><tr><th>Address</th><th>Proto</th><th>RTT</th><th>Hits/Err</th><th>State</th><th></th></tr></thead>
               <tbody id="upstream-tbody"></tbody>
             </table>
@@ -474,7 +474,7 @@
     <div class="row" style="margin:12px 0;align-items:flex-start">
       <img id="card-qr" alt="Portal QR" style="width:130px;height:130px;border-radius:10px;border:1px solid var(--border);background:#fff">
       <div style="flex:1;min-width:220px" class="form-grid">
-        <div class="stat-sub">Portal URL: <code id="card-portal-link" style="word-break:break-all"></code></div>
+        <div class="stat-sub">Portal URL: <a id="card-portal-link" href="#" target="_blank" rel="noopener noreferrer" style="color:var(--accent);word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,monospace"></a></div>
         <div class="stat-sub">Register Secret: <code id="card-secret-val"></code></div>
         <div class="row">
           <button class="btn btn-sm" id="card-secret-rot-btn">Rotate Secret</button>
@@ -502,6 +502,7 @@
       <label>Current Admin Password <input id="rk-pwd" type="password"></label>
       <label>2FA Code (if enabled) <input id="rk-totp" placeholder="123456"></label>
       <div class="row" style="justify-content:flex-end">
+        <button class="btn" id="cancel-rk-modal">Cancel</button>
         <button class="btn btn-danger" id="submit-rk-modal">Rotate API Key</button>
       </div>
     </div>

@@ -58,8 +58,8 @@ func NewRouter(
 func (a *Router) Register(mux *http.ServeMux) {
 	// v1 routes
 	mux.HandleFunc("/api/v1/version", a.BindGate(a.DeprecateV1(a.handleVersion)))
-	mux.HandleFunc("/api/v1/docs", a.BindGate(a.handleDocs))
-	mux.HandleFunc("/api/v1/openapi.json", a.BindGate(a.handleOpenAPIJSON))
+	mux.HandleFunc("/api/v1/docs", a.handleDocs)
+	mux.HandleFunc("/api/v1/openapi.json", a.BindOrSessionGate(a.handleOpenAPIJSON))
 	mux.HandleFunc("/api/v1/status", a.SecurityMiddleware(a.DeprecateV1(a.handleStatus)))
 	mux.HandleFunc("/api/v1/clients", a.SecurityMiddleware(a.DeprecateV1(a.handleClients)))
 	mux.HandleFunc("/api/v1/clients/", a.SecurityMiddleware(a.DeprecateV1(a.handleClientAction)))
@@ -81,6 +81,15 @@ func (a *Router) apiBindAllowed(r *http.Request) bool {
 	return err == nil && addr.Unmap().IsLoopback()
 }
 
+func (a *Router) hasValidSession(r *http.Request) bool {
+	tok := extractKey(r)
+	if tok == "" || a.sessions == nil {
+		return false
+	}
+	_, ok := a.sessions.Validate(tok)
+	return ok
+}
+
 // BindGate enforces the api_bind loopback gate without requiring an API key.
 func (a *Router) BindGate(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -92,7 +101,18 @@ func (a *Router) BindGate(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// SecurityMiddleware enforces api_bind + master API key (or live dashboard session).
+// BindOrSessionGate allows loopback requests OR authenticated dashboard admin sessions.
+func (a *Router) BindOrSessionGate(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !a.apiBindAllowed(r) && !a.hasValidSession(r) {
+			httpx.WriteJSONError(w, http.StatusForbidden, "API access restricted to loopback (api_bind=127.0.0.1)")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// SecurityMiddleware enforces master API key on allowed bind OR authenticated dashboard session.
 func (a *Router) SecurityMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -102,21 +122,21 @@ func (a *Router) SecurityMiddleware(next http.HandlerFunc) http.HandlerFunc {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		if !a.apiBindAllowed(r) {
+
+		tok := extractKey(r)
+		masterKey := a.settings.GetAPIKey()
+		keyOK := tok != "" && masterKey != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(masterKey)) == 1
+		sessOK := false
+		if tok != "" && !keyOK && a.sessions != nil {
+			_, sessOK = a.sessions.Validate(tok)
+		}
+		if !sessOK && !a.apiBindAllowed(r) {
 			httpx.WriteJSONError(w, http.StatusForbidden, "API access restricted to loopback (api_bind=127.0.0.1)")
 			return
 		}
-
-		tok := extractKey(r)
 		if tok == "" {
 			httpx.WriteJSONError(w, http.StatusUnauthorized, "missing X-API-Key or Bearer token")
 			return
-		}
-		masterKey := a.settings.GetAPIKey()
-		keyOK := masterKey != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(masterKey)) == 1
-		sessOK := false
-		if !keyOK && a.sessions != nil {
-			_, sessOK = a.sessions.Validate(tok)
 		}
 		if !keyOK && !sessOK {
 			httpx.WriteJSONError(w, http.StatusUnauthorized, "invalid API key or session")
@@ -502,17 +522,29 @@ pre{background:#040812;border:1px solid #1e293b;border-radius:10px;padding:12px;
 .ep{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
 </style></head><body><div class="wrap">
 <div class="card"><h1>⚡ PowerGamesDNS API Explorer (v2)</h1>
-<p>Base URL: <code>%s</code> • <a style="color:#38bdf8" href="%s/api/v1/openapi.json">OpenAPI 3.0.3 JSON</a></p>
-<div class="ep"><input id="apikey" type="password" placeholder="Master X-API-Key (pgdns_live_...)" style="min-width:300px">
+<p>Base URL: <code>%s</code> • <button type="button" onclick="loadSpec()" style="padding:4px 10px;font-size:.8rem">OpenAPI 3.0.3 Spec</button></p>
+<div class="ep"><input id="apikey" type="password" placeholder="Master X-API-Key (optional when signed in)" style="min-width:300px">
 <select id="method"><option>GET</option><option>POST</option><option>PATCH</option><option>DELETE</option></select>
 <input id="path" value="/api/v2/status" style="min-width:280px">
 <button onclick="sendReq()">Send</button></div>
 <textarea id="body" rows="4" style="width:100%%" placeholder='{"name":"Player1","days":30}'></textarea>
 <pre id="out">Response will appear here...</pre></div></div>
 <script>
+function authHeaders(){
+  var h={};
+  var k=document.getElementById('apikey').value.trim();
+  var s=localStorage.getItem('pgdns_session')||'';
+  if(k) h['X-API-Key']=k;
+  if(s) h['Authorization']='Bearer '+s;
+  return h;
+}
+async function loadSpec(){
+  var r=await fetch('%s/api/v1/openapi.json',{headers:authHeaders()});
+  document.getElementById('out').textContent='HTTP '+r.status+'\n\n'+(await r.text());
+}
 async function sendReq(){
-  var k=document.getElementById('apikey').value, m=document.getElementById('method').value, p=document.getElementById('path').value, b=document.getElementById('body').value;
-  var opts={method:m,headers:{'X-API-Key':k}};
+  var m=document.getElementById('method').value, p=document.getElementById('path').value, b=document.getElementById('body').value;
+  var opts={method:m,headers:authHeaders()};
   if(m!=='GET'&&m!=='HEAD'&&b.trim()){opts.headers['Content-Type']='application/json';opts.body=b;}
   var r=await fetch('%s'+p,opts);
   document.getElementById('out').textContent='HTTP '+r.status+'\n\n'+(await r.text());

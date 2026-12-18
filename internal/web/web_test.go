@@ -302,4 +302,35 @@ func TestDashboardFullWorkflow(t *testing.T) {
 	if rec := call(http.MethodPost, "/api/auth/sse-ticket", nil); rec.Code != http.StatusOK {
 		t.Fatalf("sse-ticket failed: %d", rec.Code)
 	}
+
+	// 7. Interactive API Explorer (/api/v1/docs) & OpenAPI spec via remote IP + session vs X-API-Key
+	if rec := doAuth(http.MethodGet, "/api/v1/docs", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "API Explorer") {
+		t.Fatalf("expected API docs HTML 200, got %d", rec.Code)
+	}
+	remoteKeyReq := httptest.NewRequest(http.MethodGet, "/"+adminPath+"/api/v2/status", nil)
+	remoteKeyReq.RemoteAddr = "198.51.100.55:1234"
+	remoteKeyReq.Header.Set("X-API-Key", ws.settings.GetAPIKey())
+	remoteKeyRec := httptest.NewRecorder()
+	h.ServeHTTP(remoteKeyRec, remoteKeyReq)
+	if remoteKeyRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for remote X-API-Key when api_bind=127.0.0.1, got %d", remoteKeyRec.Code)
+	}
+
+	remoteSessReq := httptest.NewRequest(http.MethodGet, "/"+adminPath+"/api/v2/status", nil)
+	remoteSessReq.RemoteAddr = "198.51.100.55:1234"
+	remoteSessReq.Header.Set("Authorization", "Bearer "+lr.Token)
+	remoteSessRec := httptest.NewRecorder()
+	h.ServeHTTP(remoteSessRec, remoteSessReq)
+	if remoteSessRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for authenticated dashboard session on /api/v2/status, got %d %s", remoteSessRec.Code, remoteSessRec.Body.String())
+	}
+
+	remoteSpecReq := httptest.NewRequest(http.MethodGet, "/"+adminPath+"/api/v1/openapi.json", nil)
+	remoteSpecReq.RemoteAddr = "198.51.100.55:1234"
+	remoteSpecReq.Header.Set("Authorization", "Bearer "+lr.Token)
+	remoteSpecRec := httptest.NewRecorder()
+	h.ServeHTTP(remoteSpecRec, remoteSpecReq)
+	if remoteSpecRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for authenticated dashboard session on /api/v1/openapi.json, got %d", remoteSpecRec.Code)
+	}
 }
