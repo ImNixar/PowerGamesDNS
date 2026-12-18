@@ -1,0 +1,21 @@
+[Unit]
+Description=PowerGamesDNS — Low-Latency SmartDNS & SNI Gaming Gateway
+Documentation=https://github.com/ImNixar/PowerGamesDNS
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/powergamesdns
+RuntimeDirectory=powergamesdns
+RuntimeDirectoryMode=0700
+ExecStart=/opt/powergamesdns/powergamesdns -daemon -config /opt/powergamesdns/config.json -db /opt/powergamesdns/data.db -key /opt/powergamesdns/master.key
+Restart=always
+RestartSec=3s
+TimeoutStopSec=15s
+LimitNOFILE=65535
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target
