@@ -268,6 +268,8 @@
     ctx.strokeStyle = gridColor;
     ctx.fillStyle = labelColor;
     ctx.font = '11px ui-monospace, monospace';
+    ctx.textAlign = 'left';
+    ctx.direction = 'ltr';
     ctx.lineWidth = 1;
     for (var g = 0; g <= 4; g++) {
       var gy = padT + (ph * g) / 4;
