@@ -91,13 +91,11 @@ func (s *Server) SetDOTCertSource(src CertSource) {
 	s.tlsMu.Unlock()
 }
 
-func (s *Server) applyDOTCertSource(cfg *tls.Config) {
+func (s *Server) applyDOTCertSourceLocked(cfg *tls.Config) {
 	if cfg == nil {
 		return
 	}
-	s.tlsMu.Lock()
 	src := s.dotCertSource
-	s.tlsMu.Unlock()
 	if src != nil {
 		cfg.Certificates = nil
 		cfg.GetCertificate = src.GetCertificate
@@ -163,7 +161,7 @@ func (s *Server) startDoTLocked() error {
 	}
 	cfg := s.tlsConfig.Clone()
 	cfg.NextProtos = []string{alpnDoT}
-	s.applyDOTCertSource(cfg)
+	s.applyDOTCertSourceLocked(cfg)
 
 	rawLn, err := net.Listen("tcp", s.addr(s.dotPort))
 	if err != nil {
@@ -194,7 +192,7 @@ func (s *Server) startHTTPSLocked() error {
 	}
 	cfg := s.tlsConfig.Clone()
 	cfg.NextProtos = []string{"h2", "http/1.1"}
-	s.applyDOTCertSource(cfg)
+	s.applyDOTCertSourceLocked(cfg)
 
 	rawLn, err := net.Listen("tcp", s.addr(s.dohPort))
 	if err != nil {
