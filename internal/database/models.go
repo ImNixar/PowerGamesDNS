@@ -14,6 +14,8 @@ type Client struct {
 	AllowedIPs         []string          `json:"allowed_ips"`
 	TrafficLimitGB     float64           `json:"traffic_limit_gb"`
 	TrafficUsedBytes   uint64            `json:"traffic_used_bytes"`
+	TrafficDownBytes   uint64            `json:"traffic_down_bytes,omitempty"`
+	TrafficUpBytes     uint64            `json:"traffic_up_bytes,omitempty"`
 	ExpiresAt          time.Time         `json:"expires_at"`
 	CreatedAt          time.Time         `json:"created_at"`
 	LastSeen           time.Time         `json:"last_seen"`

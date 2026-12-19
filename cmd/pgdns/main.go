@@ -291,6 +291,7 @@ func main() {
 		}
 		return dnsHandler.RateLimitedCount()
 	})
+	statsSvc.SetClientSampler(clientSvc.SampleTrafficRates)
 	defer statsSvc.Close()
 
 	dnsHandler = dns.NewHandler(srvSettings.GetPublicIP(), m, dnsCache, pool, clientSvc, clientSvc, statsSvc, accessCfg.RateLimitQPS)

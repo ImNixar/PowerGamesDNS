@@ -101,6 +101,78 @@
           </div>
         </div>
       </div>
+
+      <div class="card">
+        <div class="row-between" style="margin-bottom:14px">
+          <div>
+            <h3 style="margin:0" data-i18n="title_bw_usage">Upload &amp; Download Usage</h3>
+            <div class="stat-sub" id="bw-scope-sub">DNS Gateway &amp; SNI Relay bandwidth across all users</div>
+          </div>
+          <div class="row">
+            <select id="bw-user-filter" style="width:230px" aria-label="Filter bandwidth by subscriber">
+              <option value="">All Users (Overall DNS)</option>
+            </select>
+            <button class="btn btn-sm" id="bw-clear-filter" style="display:none" data-i18n="btn_all_users">Show All Users</button>
+          </div>
+        </div>
+
+        <div class="grid-3" style="margin-bottom:14px">
+          <div class="card" style="margin-bottom:0;background:var(--card)">
+            <div class="stat-label" data-i18n="lbl_bw_down">Download (↓)</div>
+            <div class="stat-val bw-down" id="bw-down-total">0 B</div>
+            <div class="stat-sub" id="bw-down-rate">0.0 KB/s live</div>
+          </div>
+          <div class="card" style="margin-bottom:0;background:var(--card)">
+            <div class="stat-label" data-i18n="lbl_bw_up">Upload (↑)</div>
+            <div class="stat-val bw-up" id="bw-up-total">0 B</div>
+            <div class="stat-sub" id="bw-up-rate">0.0 KB/s live</div>
+          </div>
+          <div class="card" style="margin-bottom:0;background:var(--card)">
+            <div class="stat-label" data-i18n="lbl_bw_total">Total Usage</div>
+            <div class="stat-val" id="bw-all-total">0 B</div>
+            <div class="stat-sub" id="bw-all-sub">Since boot: 0 B</div>
+            <div class="bar" id="bw-quota-bar" style="display:none"><div id="bw-quota-fill" style="width:0%"></div></div>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-bottom:0">
+          <div>
+            <div class="row-between" style="margin-bottom:8px">
+              <div class="row" style="gap:10px">
+                <span class="badge badge-info">↓ Download</span>
+                <span class="badge badge-ok">↑ Upload</span>
+              </div>
+              <span class="stat-sub" id="bw-chart-label">All Users • Live 60s</span>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="bw-canvas"></canvas>
+            </div>
+          </div>
+
+          <div>
+            <div class="row-between" style="margin-bottom:8px">
+              <strong style="font-size:.9rem" data-i18n="title_bw_users">Usage by Subscriber</strong>
+              <input id="bw-user-search" placeholder="Search user..." style="width:170px;padding:6px 9px;font-size:.8rem">
+            </div>
+            <div style="overflow-x:auto;max-height:210px;overflow-y:auto;border:1px solid var(--border);border-radius:10px">
+              <table class="table-compact">
+                <thead>
+                  <tr>
+                    <th>User</th>
+                    <th>Down ↓</th>
+                    <th>Up ↑</th>
+                    <th>Total</th>
+                    <th>Live</th>
+                    <th>Share / Quota</th>
+                  </tr>
+                </thead>
+                <tbody id="bw-users-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div id="diag-out"></div>
     </section>
 

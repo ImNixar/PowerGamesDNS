@@ -8,6 +8,10 @@
   }
 
   var qpsHistory = new Array(60).fill(0);
+  var bwDownHistory = new Array(60).fill(0);
+  var bwUpHistory = new Array(60).fill(0);
+  var bwSelectedClient = '';
+  var bwLastData = null;
   var streamPaused = false;
   var streamRows = [];
   var cfgCache = null;
@@ -122,6 +126,7 @@
   document.getElementById('lang-btn').addEventListener('click', function () {
     if (window.PGDNS_I18N) window.PGDNS_I18N.toggle();
     drawQPSChart();
+    drawBWChart();
   });
   document.getElementById('theme-btn').addEventListener('click', function () {
     var next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
@@ -129,6 +134,7 @@
     else document.documentElement.removeAttribute('data-theme');
     localStorage.setItem('pgdns_theme', next);
     drawQPSChart();
+    drawBWChart();
   });
   document.getElementById('logout-btn').addEventListener('click', async function () {
     try { await api('/api/auth/logout', { method: 'POST' }); } catch (e) {}
@@ -230,7 +236,218 @@
       drawQPSChart();
       renderUpstreams(st.upstreams || []);
     } catch (e) {}
+    refreshBandwidth();
   }
+
+  function formatBytes(b) {
+    b = Number(b || 0);
+    if (b < 1024) return b.toFixed(0) + ' B';
+    if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+    if (b < 1073741824) return (b / 1048576).toFixed(2) + ' MB';
+    return (b / 1073741824).toFixed(2) + ' GB';
+  }
+
+  function formatRate(kbps) {
+    kbps = Number(kbps || 0);
+    if (kbps >= 1024) return (kbps / 1024).toFixed(2) + ' MB/s';
+    return kbps.toFixed(1) + ' KB/s';
+  }
+
+  function drawBWChart() {
+    var canvas = document.getElementById('bw-canvas');
+    if (!canvas) return;
+    var rect = canvas.getBoundingClientRect();
+    var dpr = window.devicePixelRatio || 1;
+    var w = Math.max(260, Math.floor(rect.width || 480));
+    var h = 210;
+    if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+      canvas.width = w * dpr;
+      canvas.height = h * dpr;
+    }
+    var ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    var isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    var gridColor = isLight ? 'rgba(15,23,42,0.08)' : 'rgba(148,163,184,0.12)';
+    var labelColor = isLight ? '#475569' : '#8fa3c4';
+    var downColor = isLight ? '#0284c7' : '#00f0ff';
+    var upColor = isLight ? '#059669' : '#10b981';
+
+    var maxVal = Math.max.apply(null, bwDownHistory.concat(bwUpHistory, [10]));
+    var padL = 48, padR = 12, padT = 14, padB = 20;
+    var pw = w - padL - padR, ph = h - padT - padB;
+
+    ctx.strokeStyle = gridColor;
+    ctx.fillStyle = labelColor;
+    ctx.font = '11px ui-monospace, monospace';
+    ctx.textAlign = 'left';
+    ctx.direction = 'ltr';
+    ctx.lineWidth = 1;
+    for (var g = 0; g <= 4; g++) {
+      var gy = padT + (ph * g) / 4;
+      ctx.beginPath();
+      ctx.moveTo(padL, gy);
+      ctx.lineTo(w - padR, gy);
+      ctx.stroke();
+      var val = maxVal * (1 - g / 4);
+      var lbl = val >= 1024 ? (val / 1024).toFixed(1) + 'M' : val.toFixed(0) + 'K';
+      ctx.fillText(lbl, 4, gy + 4);
+    }
+
+    function plotSeries(arr, color, fillAlpha) {
+      var pts = arr.map(function (v, idx) {
+        return { x: padL + (pw * idx) / (arr.length - 1), y: padT + ph - (Math.min(v, maxVal) / maxVal) * ph };
+      });
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, padT + ph);
+      pts.forEach(function (p) { ctx.lineTo(p.x, p.y); });
+      ctx.lineTo(pts[pts.length - 1].x, padT + ph);
+      ctx.closePath();
+      ctx.fillStyle = fillAlpha;
+      ctx.fill();
+
+      ctx.beginPath();
+      pts.forEach(function (p, i) { if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y); });
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    plotSeries(bwDownHistory, downColor, isLight ? 'rgba(2,132,199,0.16)' : 'rgba(0,240,255,0.14)');
+    plotSeries(bwUpHistory, upColor, isLight ? 'rgba(5,150,105,0.14)' : 'rgba(16,185,129,0.14)');
+  }
+
+  function renderBandwidthTable() {
+    var tb = document.getElementById('bw-users-tbody');
+    if (!tb) return;
+    var rows = (bwLastData && bwLastData.clients) || [];
+    var q = (document.getElementById('bw-user-search').value || '').trim().toLowerCase();
+    var filtered = rows.filter(function (c) {
+      if (!q) return true;
+      return (c.name || '').toLowerCase().indexOf(q) >= 0 ||
+        (c.allowed_ips || []).join(' ').toLowerCase().indexOf(q) >= 0;
+    });
+    if (filtered.length === 0) {
+      tb.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:14px">' + (rows.length === 0 ? 'No subscribers yet' : 'No matching subscribers') + '</td></tr>';
+      return;
+    }
+    tb.innerHTML = filtered.map(function (c) {
+      var active = bwSelectedClient && bwSelectedClient === c.id;
+      var qInfo = c.traffic_limit_gb > 0
+        ? (Number(c.traffic_limit_gb) + ' GB cap')
+        : (Number(c.share_percent || 0).toFixed(1) + '%');
+      var badge = c.quota_exceeded ? ' <span class="badge badge-warn">Quota</span>' : (!c.enabled ? ' <span class="badge badge-bad">Off</span>' : '');
+      return '<tr class="bw-row' + (active ? ' bw-row-active' : '') + '" data-bw-cid="' + esc(c.id) + '">' +
+        '<td><strong>' + esc(c.name) + '</strong>' + badge + '</td>' +
+        '<td class="bw-down">' + formatBytes(c.traffic_down_bytes) + '</td>' +
+        '<td class="bw-up">' + formatBytes(c.traffic_up_bytes) + '</td>' +
+        '<td><strong>' + formatBytes(c.traffic_used_bytes) + '</strong></td>' +
+        '<td>' + formatRate(c.speed_down_kbps) + ' ↓<br><span class="stat-sub">' + formatRate(c.speed_up_kbps) + ' ↑</span></td>' +
+        '<td>' + qInfo + '</td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  function populateBandwidthFilter(clients) {
+    var sel = document.getElementById('bw-user-filter');
+    if (!sel) return;
+    var existing = Array.prototype.map.call(sel.options, function (o) { return o.value + ':' + o.text; }).join('|');
+    var target = ['' + ':' + 'All Users (Overall DNS)'].concat((clients || []).map(function (c) { return c.id + ':' + c.name; })).join('|');
+    if (existing !== target) {
+      sel.innerHTML = '<option value="">All Users (Overall DNS)</option>';
+      (clients || []).forEach(function (c) {
+        var opt = document.createElement('option');
+        opt.value = c.id;
+        opt.textContent = c.name;
+        sel.appendChild(opt);
+      });
+    }
+    sel.value = bwSelectedClient;
+  }
+
+  function selectBandwidthUser(clientID) {
+    if (bwSelectedClient === clientID) return;
+    bwSelectedClient = clientID || '';
+    bwDownHistory = new Array(60).fill(0);
+    bwUpHistory = new Array(60).fill(0);
+    document.getElementById('bw-user-filter').value = bwSelectedClient;
+    document.getElementById('bw-clear-filter').style.display = bwSelectedClient ? 'inline-flex' : 'none';
+    refreshBandwidth();
+  }
+
+  async function refreshBandwidth() {
+    var url = '/api/stats/bandwidth' + (bwSelectedClient ? ('?client_id=' + encodeURIComponent(bwSelectedClient)) : '');
+    try {
+      var data = await apiJSON(url);
+      bwLastData = data;
+      populateBandwidthFilter(data.clients || []);
+
+      var sum = data.summary || {};
+      var downB = Number(sum.down_bytes || 0);
+      var upB = Number(sum.up_bytes || 0);
+      var totB = Number(sum.total_bytes || 0);
+      var dRate = Number(sum.speed_down_kbps || 0);
+      var uRate = Number(sum.speed_up_kbps || 0);
+
+      document.getElementById('bw-down-total').textContent = formatBytes(downB);
+      document.getElementById('bw-down-rate').textContent = formatRate(dRate) + ' live';
+      document.getElementById('bw-up-total').textContent = formatBytes(upB);
+      document.getElementById('bw-up-rate').textContent = formatRate(uRate) + ' live';
+      document.getElementById('bw-all-total').textContent = formatBytes(totB);
+
+      var qBar = document.getElementById('bw-quota-bar');
+      var qFill = document.getElementById('bw-quota-fill');
+      var legacyNote = Number(sum.legacy_unsplit_bytes || 0) > 0 ? (' • ' + formatBytes(sum.legacy_unsplit_bytes) + ' legacy') : '';
+
+      if (bwSelectedClient) {
+        document.getElementById('bw-scope-sub').textContent = 'Filtered subscriber: ' + (sum.label || bwSelectedClient) + legacyNote;
+        document.getElementById('bw-chart-label').textContent = (sum.label || 'User') + ' • Live';
+        var lim = Number(sum.limit_gb || 0);
+        if (lim > 0) {
+          var pct = Math.min(100, Math.round((totB / (lim * 1073741824)) * 100));
+          qBar.style.display = 'block';
+          qFill.style.width = pct + '%';
+          document.getElementById('bw-all-sub').textContent = pct + '% of ' + lim + ' GB limit' + (sum.quota_exceeded ? ' (Exceeded)' : '');
+        } else {
+          qBar.style.display = 'none';
+          document.getElementById('bw-all-sub').textContent = 'Unlimited quota' + legacyNote;
+        }
+      } else {
+        qBar.style.display = 'none';
+        document.getElementById('bw-scope-sub').textContent = 'DNS Gateway & SNI Relay bandwidth across all users' + legacyNote;
+        document.getElementById('bw-chart-label').textContent = 'All Users • Live';
+        document.getElementById('bw-all-sub').textContent = 'Since boot: ' + formatBytes(data.gateway_down_bytes) + ' ↓ / ' + formatBytes(data.gateway_up_bytes) + ' ↑';
+      }
+
+      document.getElementById('bw-clear-filter').style.display = bwSelectedClient ? 'inline-flex' : 'none';
+
+      bwDownHistory.push(dRate);
+      bwUpHistory.push(uRate);
+      if (bwDownHistory.length > 60) bwDownHistory.shift();
+      if (bwUpHistory.length > 60) bwUpHistory.shift();
+      drawBWChart();
+      renderBandwidthTable();
+    } catch (e) {
+      if (bwSelectedClient && /not found/i.test(e.message || '')) {
+        selectBandwidthUser('');
+      }
+    }
+  }
+
+  document.getElementById('bw-user-filter').addEventListener('change', function () {
+    selectBandwidthUser(this.value);
+  });
+  document.getElementById('bw-clear-filter').addEventListener('click', function () {
+    selectBandwidthUser('');
+  });
+  document.getElementById('bw-user-search').addEventListener('input', renderBandwidthTable);
+  document.getElementById('bw-users-tbody').addEventListener('click', function (ev) {
+    var tr = ev.target.closest('tr[data-bw-cid]');
+    if (!tr) return;
+    var cid = tr.getAttribute('data-bw-cid');
+    selectBandwidthUser(bwSelectedClient === cid ? '' : cid);
+  });
 
   function formatDuration(sec) {
     var d = Math.floor(sec / 86400); sec %= 86400;

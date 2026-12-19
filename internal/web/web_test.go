@@ -67,6 +67,7 @@ func newTestWebServer(t *testing.T) (*WebServer, string, string, *database.AuthS
 	m := matcher.NewMatcher()
 	pool := upstream.NewUpstreamPool([]string{"1.1.1.1:53"}, time.Second, "hedged", 40*time.Millisecond, "")
 	stats := service.NewStatsService(c, pool, nil, nil)
+	stats.SetClientSampler(cs.SampleTrafficRates)
 	t.Cleanup(stats.Close)
 	sess := service.NewSessionManager(24 * time.Hour)
 	t.Cleanup(sess.Close)
@@ -441,5 +442,106 @@ func TestDashboardFullWorkflow(t *testing.T) {
 	}
 	if v1Put := callV2(http.MethodPut, "/api/v1/clients/"+vipResp.ID, []byte(`{"enabled":true,"policy_mode":"inherit","custom_blocked":["v1-blk.test"]}`)); v1Put.Code != http.StatusOK {
 		t.Fatalf("v1 put failed: %d %s", v1Put.Code, v1Put.Body.String())
+	}
+}
+
+func TestBandwidthStatsAndUserFilter(t *testing.T) {
+	ws, adminPath, _, _ := newTestWebServer(t)
+	h := ws.BuildHandler()
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/"+adminPath+"/api/auth/login", bytes.NewReader([]byte(`{"username":"admin","password":"StrongP@ssword123!"}`)))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	h.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", loginRec.Code, loginRec.Body.String())
+	}
+	var lr struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(loginRec.Body.Bytes(), &lr)
+
+	call := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/"+adminPath+path, nil)
+		req.Header.Set("Authorization", "Bearer "+lr.Token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	alice, err := ws.clients.ProvisionClient(service.ProvisionRequest{Name: "Alice", Days: 30, TrafficLimitGB: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := ws.clients.ProvisionClient(service.ProvisionRequest{Name: "Bob", Days: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Alice: 300 KiB down / 100 KiB up (75% share); Bob: 60 KiB down / 40 KiB up (25% share)
+	ws.clients.AddTrafficDirection(alice.ID, 300<<10, 100<<10)
+	ws.clients.AddTrafficDirection(bob.ID, 60<<10, 40<<10)
+	ws.clients.SampleTrafficRates(1.0)
+	if err := ws.clients.FlushTraffic(); err != nil {
+		t.Fatal(err)
+	}
+
+	allRec := call("/api/stats/bandwidth")
+	if allRec.Code != http.StatusOK {
+		t.Fatalf("bandwidth overview failed: %d %s", allRec.Code, allRec.Body.String())
+	}
+	var allResp struct {
+		Summary struct {
+			DownBytes  uint64 `json:"down_bytes"`
+			UpBytes    uint64 `json:"up_bytes"`
+			TotalBytes uint64 `json:"total_bytes"`
+		} `json:"summary"`
+		Clients []struct {
+			ID            string  `json:"id"`
+			Name          string  `json:"name"`
+			DownBytes     uint64  `json:"traffic_down_bytes"`
+			UpBytes       uint64  `json:"traffic_up_bytes"`
+			UsedBytes     uint64  `json:"traffic_used_bytes"`
+			SpeedDownKBps float64 `json:"speed_down_kbps"`
+			SpeedUpKBps   float64 `json:"speed_up_kbps"`
+			SharePercent  float64 `json:"share_percent"`
+		} `json:"clients"`
+	}
+	if err := json.Unmarshal(allRec.Body.Bytes(), &allResp); err != nil {
+		t.Fatal(err)
+	}
+	if allResp.Summary.DownBytes != 360<<10 || allResp.Summary.UpBytes != 140<<10 || allResp.Summary.TotalBytes != 500<<10 {
+		t.Fatalf("unexpected combined summary: %+v", allResp.Summary)
+	}
+	if len(allResp.Clients) != 2 || allResp.Clients[0].Name != "Alice" || allResp.Clients[0].SharePercent != 80.0 || allResp.Clients[1].SharePercent != 20.0 {
+		t.Fatalf("unexpected sorted client breakdown: %+v", allResp.Clients)
+	}
+
+	// Filtered by Alice
+	aliceRec := call("/api/stats/bandwidth?client_id=" + alice.ID)
+	if aliceRec.Code != http.StatusOK {
+		t.Fatalf("alice bandwidth failed: %d %s", aliceRec.Code, aliceRec.Body.String())
+	}
+	var aliceResp struct {
+		SelectedClientID string `json:"selected_client_id"`
+		Summary          struct {
+			Label         string  `json:"label"`
+			DownBytes     uint64  `json:"down_bytes"`
+			UpBytes       uint64  `json:"up_bytes"`
+			TotalBytes    uint64  `json:"total_bytes"`
+			SpeedDownKBps float64 `json:"speed_down_kbps"`
+			SpeedUpKBps   float64 `json:"speed_up_kbps"`
+			LimitGB       float64 `json:"limit_gb"`
+		} `json:"summary"`
+	}
+	_ = json.Unmarshal(aliceRec.Body.Bytes(), &aliceResp)
+	if aliceResp.SelectedClientID != alice.ID || aliceResp.Summary.DownBytes != 300<<10 || aliceResp.Summary.UpBytes != 100<<10 ||
+		aliceResp.Summary.SpeedDownKBps != 300.0 || aliceResp.Summary.SpeedUpKBps != 100.0 || aliceResp.Summary.LimitGB != 10 {
+		t.Fatalf("unexpected alice filtered summary: %+v", aliceResp)
+	}
+
+	// Unknown subscriber returns 404
+	if miss := call("/api/stats/bandwidth?client_id=missing-id"); miss.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown client_id, got %d %s", miss.Code, miss.Body.String())
 	}
 }

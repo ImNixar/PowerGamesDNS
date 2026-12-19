@@ -138,9 +138,11 @@ func (s *ClientService) SweepClients(now time.Time) (bool, error) {
 			dirty = true
 		}
 		if steps, due := dueTrafficResets(c, now); due && (c.ExpiresAt.IsZero() || now.Before(c.ExpiresAt)) {
-			pending := s.traffic.take(c.ID)
-			c.TrafficPrevCycle = c.TrafficUsedBytes + pending
+			pending := s.traffic.takeSplit(c.ID)
+			c.TrafficPrevCycle = c.TrafficUsedBytes + pending.Total
 			c.TrafficUsedBytes = 0
+			c.TrafficDownBytes = 0
+			c.TrafficUpBytes = 0
 			c.TrafficResetCount += steps
 			dirty = true
 		}

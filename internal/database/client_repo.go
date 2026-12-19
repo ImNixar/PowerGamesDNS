@@ -38,6 +38,8 @@ type encClient struct {
 	AllowedIPs         []string          `json:"allowed_ips,omitempty"` // legacy fallback
 	TrafficLimitGB     float64           `json:"traffic_limit_gb"`
 	TrafficUsedBytes   uint64            `json:"traffic_used_bytes"`
+	TrafficDownBytes   uint64            `json:"traffic_down_bytes,omitempty"`
+	TrafficUpBytes     uint64            `json:"traffic_up_bytes,omitempty"`
 	ExpiresAt          time.Time         `json:"expires_at"`
 	CreatedAt          time.Time         `json:"created_at"`
 	LastSeen           time.Time         `json:"last_seen"`
@@ -93,6 +95,8 @@ func (d *DB) sealClient(c Client) ([]byte, error) {
 		RegisterSecretEnc:  regEnc,
 		TrafficLimitGB:     c.TrafficLimitGB,
 		TrafficUsedBytes:   c.TrafficUsedBytes,
+		TrafficDownBytes:   c.TrafficDownBytes,
+		TrafficUpBytes:     c.TrafficUpBytes,
 		ExpiresAt:          c.ExpiresAt,
 		CreatedAt:          c.CreatedAt,
 		LastSeen:           c.LastSeen,
@@ -184,6 +188,8 @@ func (d *DB) openClient(raw []byte) (Client, bool, error) {
 		AllowedIPs:         ips,
 		TrafficLimitGB:     ec.TrafficLimitGB,
 		TrafficUsedBytes:   ec.TrafficUsedBytes,
+		TrafficDownBytes:   ec.TrafficDownBytes,
+		TrafficUpBytes:     ec.TrafficUpBytes,
 		ExpiresAt:          ec.ExpiresAt,
 		CreatedAt:          ec.CreatedAt,
 		LastSeen:           ec.LastSeen,
@@ -494,13 +500,41 @@ func ipMatchesEntry(ipStr, entry string) bool {
 	return err == nil && other.Unmap() == addr
 }
 
+// TrafficDelta carries combined and directional traffic increments for a subscriber.
+type TrafficDelta struct {
+	Total uint64
+	Down  uint64
+	Up    uint64
+}
+
 // AddClientTraffic commits accumulated per-client traffic deltas in a single BoltDB transaction.
 // Returns any deltas whose client ID was missing or could not be updated.
 func (d *DB) AddClientTraffic(deltas map[string]uint64) (map[string]uint64, error) {
 	if len(deltas) == 0 {
 		return nil, nil
 	}
-	unapplied := make(map[string]uint64)
+	split := make(map[string]TrafficDelta, len(deltas))
+	for k, v := range deltas {
+		split[k] = TrafficDelta{Total: v}
+	}
+	unappliedSplit, err := d.AddClientTrafficSplit(split)
+	if len(unappliedSplit) == 0 {
+		return nil, err
+	}
+	unapplied := make(map[string]uint64, len(unappliedSplit))
+	for k, v := range unappliedSplit {
+		unapplied[k] = v.Total
+	}
+	return unapplied, err
+}
+
+// AddClientTrafficSplit commits combined and directional (download/upload) traffic deltas in a single BoltDB transaction.
+// Returns any deltas whose client ID could not be updated.
+func (d *DB) AddClientTrafficSplit(deltas map[string]TrafficDelta) (map[string]TrafficDelta, error) {
+	if len(deltas) == 0 {
+		return nil, nil
+	}
+	unapplied := make(map[string]TrafficDelta)
 	err := d.bolt.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket([]byte(bucketClients))
 		if b == nil {
@@ -509,8 +543,8 @@ func (d *DB) AddClientTraffic(deltas map[string]uint64) (map[string]uint64, erro
 			}
 			return nil
 		}
-		for id, addBytes := range deltas {
-			if addBytes == 0 {
+		for id, add := range deltas {
+			if add.Total == 0 && add.Down == 0 && add.Up == 0 {
 				continue
 			}
 			raw := b.Get([]byte(id))
@@ -519,13 +553,19 @@ func (d *DB) AddClientTraffic(deltas map[string]uint64) (map[string]uint64, erro
 			}
 			c, _, err := d.openClient(raw)
 			if err != nil {
-				unapplied[id] = addBytes
+				unapplied[id] = add
 				continue
 			}
-			c.TrafficUsedBytes += addBytes
+			totalAdd := add.Total
+			if totalAdd == 0 {
+				totalAdd = add.Down + add.Up
+			}
+			c.TrafficUsedBytes += totalAdd
+			c.TrafficDownBytes += add.Down
+			c.TrafficUpBytes += add.Up
 			sealed, err := d.sealClient(c)
 			if err != nil {
-				unapplied[id] = addBytes
+				unapplied[id] = add
 				continue
 			}
 			if err := b.Put([]byte(id), sealed); err != nil {

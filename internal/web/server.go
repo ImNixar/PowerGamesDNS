@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -217,6 +218,7 @@ func (ws *WebServer) buildAdminMux() *http.ServeMux {
 	mux.HandleFunc("/api/access/mode", ws.requireAuth(ws.handleAccessMode))
 
 	mux.HandleFunc("/api/stats", ws.requireAuth(ws.handleStats))
+	mux.HandleFunc("/api/stats/bandwidth", ws.requireAuth(ws.handleStatsBandwidth))
 	mux.HandleFunc("/api/upstreams/add", ws.requireAuth(ws.handleUpstreamsAdd))
 	mux.HandleFunc("/api/upstreams/delete", ws.requireAuth(ws.handleUpstreamsDelete))
 	mux.HandleFunc("/api/benchmark", ws.requireAuth(ws.handleBenchmark))
@@ -1274,6 +1276,151 @@ func (ws *WebServer) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, ws.stats.GetLiveStats())
+}
+
+func (ws *WebServer) handleStatsBandwidth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		httpx.WriteMethodNotAllowed(w, "GET, HEAD")
+		return
+	}
+	live := ws.stats.GetLiveStats()
+	gwDown := live.Proxy.BytesReceived
+	gwUp := live.Proxy.BytesSent
+	gwTotal := gwDown + gwUp
+
+	views, err := ws.clients.ListClientViews(time.Now())
+	if err != nil {
+		httpx.WriteJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	var clientsDown, clientsUp, clientsUsed uint64
+	for _, v := range views {
+		clientsDown += v.TrafficDownBytes
+		clientsUp += v.TrafficUpBytes
+		clientsUsed += v.TrafficUsedBytes
+	}
+
+	type bwClientRow struct {
+		ID            string   `json:"id"`
+		Name          string   `json:"name"`
+		Enabled       bool     `json:"enabled"`
+		QuotaExceeded bool     `json:"quota_exceeded"`
+		AllowedIPs    []string `json:"allowed_ips"`
+		LimitGB       float64  `json:"traffic_limit_gb"`
+		UsedBytes     uint64   `json:"traffic_used_bytes"`
+		DownBytes     uint64   `json:"traffic_down_bytes"`
+		UpBytes       uint64   `json:"traffic_up_bytes"`
+		SpeedDownKBps float64  `json:"speed_down_kbps"`
+		SpeedUpKBps   float64  `json:"speed_up_kbps"`
+		SharePercent  float64  `json:"share_percent"`
+		PrevCycle     uint64   `json:"prev_cycle_bytes"`
+	}
+
+	selectedID := strings.TrimSpace(r.URL.Query().Get("client_id"))
+	var selectedRow *bwClientRow
+	rows := make([]bwClientRow, 0, len(views))
+	for _, v := range views {
+		var share float64
+		if clientsUsed > 0 {
+			share = float64(int(float64(v.TrafficUsedBytes)/float64(clientsUsed)*1000)) / 10.0
+		}
+		row := bwClientRow{
+			ID:            v.ID,
+			Name:          v.Name,
+			Enabled:       v.Enabled,
+			QuotaExceeded: v.QuotaExceeded,
+			AllowedIPs:    v.AllowedIPs,
+			LimitGB:       v.TrafficLimitGB,
+			UsedBytes:     v.TrafficUsedBytes,
+			DownBytes:     v.TrafficDownBytes,
+			UpBytes:       v.TrafficUpBytes,
+			SpeedDownKBps: v.SpeedDownKBps,
+			SpeedUpKBps:   v.SpeedUpKBps,
+			SharePercent:  share,
+			PrevCycle:     v.TrafficPrevCycle,
+		}
+		if selectedID != "" && v.ID == selectedID {
+			cp := row
+			selectedRow = &cp
+		}
+		rows = append(rows, row)
+	}
+
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].UsedBytes != rows[j].UsedBytes {
+			return rows[i].UsedBytes > rows[j].UsedBytes
+		}
+		return strings.ToLower(rows[i].Name) < strings.ToLower(rows[j].Name)
+	})
+
+	if selectedID != "" && selectedRow == nil {
+		httpx.WriteJSONError(w, http.StatusNotFound, "subscriber not found")
+		return
+	}
+
+	sumDown := clientsDown
+	if gwDown > sumDown {
+		sumDown = gwDown
+	}
+	sumUp := clientsUp
+	if gwUp > sumUp {
+		sumUp = gwUp
+	}
+	sumTotal := clientsUsed
+	if gwTotal > sumTotal {
+		sumTotal = gwTotal
+	}
+	var legacyUnsplit uint64
+	if sumTotal > sumDown+sumUp {
+		legacyUnsplit = sumTotal - (sumDown + sumUp)
+	}
+
+	summary := map[string]any{
+		"label":                    "All Users (DNS Gateway)",
+		"down_bytes":               sumDown,
+		"up_bytes":                 sumUp,
+		"total_bytes":              sumTotal,
+		"speed_down_kbps":          live.SpeedInKBps,
+		"speed_up_kbps":            live.SpeedOutKBps,
+		"limit_gb":                 0.0,
+		"quota_exceeded":           false,
+		"legacy_unsplit_bytes":     legacyUnsplit,
+		"clients_total_used_bytes": clientsUsed,
+	}
+	if selectedRow != nil {
+		var uLegacy uint64
+		if selectedRow.UsedBytes > selectedRow.DownBytes+selectedRow.UpBytes {
+			uLegacy = selectedRow.UsedBytes - (selectedRow.DownBytes + selectedRow.UpBytes)
+		}
+		summary = map[string]any{
+			"label":                selectedRow.Name,
+			"down_bytes":           selectedRow.DownBytes,
+			"up_bytes":             selectedRow.UpBytes,
+			"total_bytes":          selectedRow.UsedBytes,
+			"speed_down_kbps":      selectedRow.SpeedDownKBps,
+			"speed_up_kbps":        selectedRow.SpeedUpKBps,
+			"limit_gb":             selectedRow.LimitGB,
+			"quota_exceeded":       selectedRow.QuotaExceeded,
+			"legacy_unsplit_bytes": uLegacy,
+			"prev_cycle_bytes":     selectedRow.PrevCycle,
+		}
+	}
+
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+		"selected_client_id":       selectedID,
+		"selected_client":          selectedRow,
+		"gateway_down_bytes":       gwDown,
+		"gateway_up_bytes":         gwUp,
+		"gateway_total_bytes":      gwTotal,
+		"gateway_speed_down_kbps":  live.SpeedInKBps,
+		"gateway_speed_up_kbps":    live.SpeedOutKBps,
+		"total_clients_down_bytes": clientsDown,
+		"total_clients_up_bytes":   clientsUp,
+		"total_clients_used_bytes": clientsUsed,
+		"summary":                  summary,
+		"clients":                  rows,
+	})
 }
 
 func (ws *WebServer) handleUpstreamsAdd(w http.ResponseWriter, r *http.Request) {

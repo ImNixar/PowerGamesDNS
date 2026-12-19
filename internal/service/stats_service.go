@@ -45,11 +45,12 @@ type LiveStats struct {
 
 // StatsService tracks QPS, latency histograms, process/system telemetry, and SSE subscribers.
 type StatsService struct {
-	startedAt time.Time
-	cache     *cache.Cache
-	upstreams *upstream.UpstreamPool
-	proxySrv  *proxy.Server
-	rlCountFn func() uint64
+	startedAt     time.Time
+	cache         *cache.Cache
+	upstreams     *upstream.UpstreamPool
+	proxySrv      *proxy.Server
+	rlCountFn     func() uint64
+	clientSampler func(elapsedSec float64)
 
 	totalQueries   atomic.Uint64
 	queryIDSeq     atomic.Uint64
@@ -91,6 +92,13 @@ func NewStatsService(c *cache.Cache, u *upstream.UpstreamPool, p *proxy.Server, 
 	}
 	go s.telemetryLoop()
 	return s
+}
+
+// SetClientSampler registers a per-second callback to compute live per-subscriber upload/download rates.
+func (s *StatsService) SetClientSampler(fn func(elapsedSec float64)) {
+	s.mu.Lock()
+	s.clientSampler = fn
+	s.mu.Unlock()
 }
 
 func (s *StatsService) RecordQuery() {
@@ -222,6 +230,7 @@ func (s *StatsService) telemetryLoop() {
 
 	prevCPU, hasCPU := readProcessCPUTime()
 	prevTime := time.Now()
+	lastRateAt := prevTime
 	var cpuWindow [5]float64
 	cpuIdx := 0
 	cpuSamples := 0
@@ -234,6 +243,12 @@ func (s *StatsService) telemetryLoop() {
 		case now := <-t.C:
 			tick++
 			curQ := s.totalQueries.Load()
+
+			rateElapsed := now.Sub(lastRateAt).Seconds()
+			if rateElapsed <= 0 {
+				rateElapsed = 1.0
+			}
+			lastRateAt = now
 
 			var bytesIn, bytesOut uint64
 			if s.proxySrv != nil {
@@ -281,10 +296,10 @@ func (s *StatsService) telemetryLoop() {
 			s.qps = float64(sumQ) / float64(len(s.qpsWindow))
 
 			if bytesIn >= s.lastBytesIn {
-				s.speedInKBps = float64(bytesIn-s.lastBytesIn) / 1024.0
+				s.speedInKBps = float64(bytesIn-s.lastBytesIn) / 1024.0 / rateElapsed
 			}
 			if bytesOut >= s.lastBytesOut {
-				s.speedOutKBps = float64(bytesOut-s.lastBytesOut) / 1024.0
+				s.speedOutKBps = float64(bytesOut-s.lastBytesOut) / 1024.0 / rateElapsed
 			}
 			s.lastBytesIn = bytesIn
 			s.lastBytesOut = bytesOut
@@ -292,7 +307,11 @@ func (s *StatsService) telemetryLoop() {
 			if memMB > 0 {
 				s.procMemMB = memMB
 			}
+			sampler := s.clientSampler
 			s.mu.Unlock()
+			if sampler != nil {
+				sampler(rateElapsed)
+			}
 		}
 	}
 }

@@ -552,8 +552,10 @@ func (s *ClientService) ResetTraffic(id string) (database.Client, error) {
 	if err != nil {
 		return database.Client{}, err
 	}
-	_ = s.traffic.take(id)
+	_ = s.traffic.takeSplit(id)
 	c.TrafficUsedBytes = 0
+	c.TrafficDownBytes = 0
+	c.TrafficUpBytes = 0
 	if err := s.db.SaveClient(*c); err != nil {
 		return database.Client{}, err
 	}

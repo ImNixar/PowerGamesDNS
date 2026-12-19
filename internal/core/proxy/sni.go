@@ -24,7 +24,8 @@ const (
 	maxConcurrentRelays = 4096
 	handshakeTimeout    = 5 * time.Second
 	defaultIdleTimeout  = 120 * time.Second
-	meterFlushBytes     = 1 << 20
+	meterFlushBytes     = 256 << 10
+	meterFlushInterval  = time.Second
 	unreadableLogSample = 64
 )
 
@@ -42,6 +43,11 @@ type AccessValidator interface {
 type TrafficMeter interface {
 	AddTraffic(clientID string, bytes uint64)
 	QuotaExceeded(client *database.Client) bool
+}
+
+// DirectionalTrafficMeter optionally tracks download (target->client) and upload (client->target) bytes separately.
+type DirectionalTrafficMeter interface {
+	AddTrafficDirection(clientID string, downBytes, upBytes uint64)
 }
 
 // Stats exposes runtime SNI relay counters.
@@ -329,11 +335,16 @@ func (s *Server) idleTimeout() time.Duration {
 
 func (s *Server) relay(clientConn, targetConn net.Conn, clientIP string, initialClient *database.Client) {
 	idle := s.idleTimeout()
-	report := func(delta uint64) {
-		if delta == 0 || initialClient == nil || s.meter == nil {
+	dirMeter, _ := s.meter.(DirectionalTrafficMeter)
+	reportDir := func(down, up uint64) {
+		if (down == 0 && up == 0) || initialClient == nil || s.meter == nil {
 			return
 		}
-		s.meter.AddTraffic(initialClient.ID, delta)
+		if dirMeter != nil {
+			dirMeter.AddTrafficDirection(initialClient.ID, down, up)
+		} else {
+			s.meter.AddTraffic(initialClient.ID, down+up)
+		}
 		if s.access != nil {
 			if _, fresh := s.access.IsIPAllowed(clientIP); fresh != nil && s.meter.QuotaExceeded(fresh) {
 				_ = clientConn.Close()
@@ -341,17 +352,19 @@ func (s *Server) relay(clientConn, targetConn net.Conn, clientIP string, initial
 			}
 		}
 	}
+	reportUp := func(delta uint64) { reportDir(0, delta) }
+	reportDown := func(delta uint64) { reportDir(delta, 0) }
 
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		s.copyIdle(targetConn, clientConn, idle, &s.bytesSent, report)
+		s.copyIdle(targetConn, clientConn, idle, &s.bytesSent, reportUp)
 		closeWrite(targetConn)
 	}()
 	go func() {
 		defer wg.Done()
-		s.copyIdle(clientConn, targetConn, idle, &s.bytesRecv, report)
+		s.copyIdle(clientConn, targetConn, idle, &s.bytesRecv, reportDown)
 		closeWrite(clientConn)
 	}()
 	wg.Wait()
@@ -363,6 +376,7 @@ func (s *Server) copyIdle(dst, src net.Conn, idle time.Duration, counter *atomic
 	buf := *bufPtr
 
 	var unreported uint64
+	lastReport := time.Now()
 	defer func() {
 		if unreported > 0 {
 			report(unreported)
@@ -379,9 +393,10 @@ func (s *Server) copyIdle(dst, src net.Conn, idle time.Duration, counter *atomic
 				u := uint64(nw)
 				counter.Add(u)
 				unreported += u
-				if unreported >= meterFlushBytes {
+				if unreported >= meterFlushBytes || time.Since(lastReport) >= meterFlushInterval {
 					report(unreported)
 					unreported = 0
+					lastReport = time.Now()
 				}
 			}
 			if wErr != nil || nw != nr {

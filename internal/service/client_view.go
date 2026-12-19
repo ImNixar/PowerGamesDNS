@@ -6,17 +6,24 @@ import (
 	"github.com/ImNixar/PowerGamesDNS/internal/database"
 )
 
-// ClientView enriches database.Client with live pending traffic, quota status, and next cycle reset.
+// ClientView enriches database.Client with live pending traffic, directional rates, quota status, and next cycle reset.
 type ClientView struct {
 	database.Client
+	TrafficDownBytes uint64     `json:"traffic_down_bytes"`
+	TrafficUpBytes   uint64     `json:"traffic_up_bytes"`
+	SpeedDownKBps    float64    `json:"speed_down_kbps"`
+	SpeedUpKBps      float64    `json:"speed_up_kbps"`
 	QuotaExceeded    bool       `json:"quota_exceeded"`
 	NextTrafficReset *time.Time `json:"next_traffic_reset,omitempty"`
 }
 
 // ViewClient computes a live ClientView for a single client.
 func (s *ClientService) ViewClient(c database.Client, now time.Time) ClientView {
-	pending := s.traffic.peek(c.ID)
-	c.TrafficUsedBytes += pending
+	pending := s.traffic.peekSplit(c.ID)
+	c.TrafficUsedBytes += pending.Total
+	c.TrafficDownBytes += pending.Down
+	c.TrafficUpBytes += pending.Up
+	downKBps, upKBps := s.traffic.peekSpeeds(c.ID)
 	exceeded := quotaExceededFor(c.TrafficLimitGB, c.TrafficUsedBytes)
 	var nextReset *time.Time
 	if c.TrafficResetCycle != "" && !c.TrafficResetAnchor.IsZero() {
@@ -27,6 +34,10 @@ func (s *ClientService) ViewClient(c database.Client, now time.Time) ClientView 
 	}
 	return ClientView{
 		Client:           c,
+		TrafficDownBytes: c.TrafficDownBytes,
+		TrafficUpBytes:   c.TrafficUpBytes,
+		SpeedDownKBps:    float64(int(downKBps*10)) / 10.0,
+		SpeedUpKBps:      float64(int(upKBps*10)) / 10.0,
 		QuotaExceeded:    exceeded,
 		NextTrafficReset: nextReset,
 	}
