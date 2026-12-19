@@ -9,9 +9,6 @@ var forcedDirectGroups = map[string][]string{
 	},
 	RuleUnproxyableDirect: {
 		"cm.steampowered.com",
-		"dl.google.com", "*.dl.google.com",
-		"gvt1.com", "*.gvt1.com",
-		"gvt2.com", "*.gvt2.com",
 	},
 }
 

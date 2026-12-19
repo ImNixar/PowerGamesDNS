@@ -95,3 +95,65 @@ func TestPresetDomainsAndEvaluateDetailed(t *testing.T) {
 		t.Fatalf("expected per-client custom block, got %v (%s)", a, r)
 	}
 }
+
+func TestEpicAndSanctionDownloadVetoes(t *testing.T) {
+	m := NewMatcher()
+
+	// All Epic / Unreal / Riot / Xbox / PlayStation / Nintendo / HoYoverse / Dev bulk CDNs stay DIRECT when Downloads OFF.
+	downloadHosts := []string{
+		"download.epicgames.com", "download2.epicgames.com", "download4.epicgames.com", "download5.epicgames.com",
+		"cdn1.epicgames.com", "cdn2.epicgames.com", "cdn3.epicgames.com",
+		"cdn.unrealengine.com", "cdn1.unrealengine.com", "cdn2.unrealengine.com", "cdn3.unrealengine.com",
+		"egdownload.fastly-edge.com", "fastly-download.epicgames.com",
+		"cloudflare.epicgamescdn.com", "egs-cloudfront-chunks.epicgamescdn.com",
+		"epicgames-download1.akamaized.net", "epicgames-download1-1251447533.file.myqcloud.com",
+		"l3cdn.riotgames.com", "worldwide.l3cdn.riotgames.com", "valorant.dyn.riotcdn.net",
+		"nydus.battle.net", "blzddist2-a.akamaihd.net",
+		"download.xbox.com", "d1.xboxlive.com", "xbox-mbr.xboxlive.com", "delivery.mp.microsoft.com",
+		"gs2.ww.prod.dl.playstation.net", "psnobj.prod.dl.playstation.net", "vulcan.dl.playstation.net",
+		"ecs-lp1.hac.shop.nintendo.net", "cod-assets.cdn.callofduty.com",
+		"autopatchhk.yuanshen.com", "autopatchos.starrails.com", "hw-pcdownload-aws.aki-game.net",
+		"cdn-11.eft-store.com", "patchcdn.pathofexile.com", "content.warframe.com",
+		"dl.google.com", "gvt1.com", "download.oracle.com", "download.unity3d.com",
+		"us.download.nvidia.com", "download.nvidia.com", "ccdl.adobe.com",
+	}
+	vipDL := ClientPolicy{PolicyMode: "inherit", PolicyOverrides: map[string]bool{"enable_downloads": true}}
+	for _, host := range downloadHosts {
+		if act, rule := m.Match(host); act != ActionDirect || rule != RuleDownloads {
+			t.Fatalf("expected %s -> DIRECT (Downloads veto), got %v (%s)", host, act, rule)
+		}
+		if act, rule := m.MatchClient(host, vipDL); act != ActionProxy || rule != RuleDownloads {
+			t.Fatalf("expected %s -> PROXY with enable_downloads=true, got %v (%s)", host, act, rule)
+		}
+	}
+
+	// Non-bulk login, storefront, anti-cheat, AI, social & Iran 403 developer domains stay PROXIED.
+	proxiedHosts := []string{
+		"epicgames.com", "account-public-service-prod03.ol.epicgames.com",
+		"launcher-public-service-prod06.ol.epicgames.com", "api.epicgames.dev", "fab.com", "fortnite.com",
+		"download.eac-cdn.com", "download-alt.easyanticheat.net",
+		"steamserver.net", "steam-chat.com", "steamusercontent.com",
+		"riotcdn.com", "xboxservices.com", "playfab.com", "login.microsoftonline.com",
+		"nvidia.com", "geforce.com", "curseforge.com", "modrinth.com",
+		"antigravity.google", "notebooklm.google", "gemini.google",
+		"claude.com", "claudeusercontent.com", "sora.com", "oaiusercontent.com",
+		"cursorapi.com", "windsurf.com", "midjourney.com", "elevenlabs.io", "suno.com",
+		"ghcr.io", "gcr.io", "quay.io", "registry.k8s.io", "gitlab.com", "jetbrains.com",
+		"flutter.dev", "dart.dev", "firebaseio.com", "figma.com", "adobe.com",
+		"unity.com", "oracle.com", "vmware.com", "hashicorp.com", "slack.com", "notion.so",
+		"threads.net", "whatsapp.com", "medium.com", "patreon.com", "netflix.com",
+	}
+	for _, host := range proxiedHosts {
+		if act, rule := m.Match(host); act != ActionProxy {
+			t.Fatalf("expected %s -> PROXY, got %v (%s)", host, act, rule)
+		}
+	}
+
+	// Realtime UDP / unproxyable binary socket remain forced DIRECT.
+	if act, rule := m.Match("us-east.discord.media"); act != ActionDirect || rule != RuleRealtimeDirect {
+		t.Fatalf("expected discord.media DIRECT, got %v (%s)", act, rule)
+	}
+	if act, rule := m.Match("cm.steampowered.com"); act != ActionDirect || rule != RuleUnproxyableDirect {
+		t.Fatalf("expected cm.steampowered.com DIRECT, got %v (%s)", act, rule)
+	}
+}
