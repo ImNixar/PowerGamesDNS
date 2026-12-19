@@ -301,7 +301,11 @@ func (s *Server) handleConnection(clientConn net.Conn, listenPort int, isTLS boo
 	initialBytes := uint64(len(handshake))
 	s.bytesSent.Add(initialBytes)
 	if activeClient != nil && s.meter != nil {
-		s.meter.AddTraffic(activeClient.ID, initialBytes)
+		if dirMeter, ok := s.meter.(DirectionalTrafficMeter); ok {
+			dirMeter.AddTrafficDirection(activeClient.ID, 0, initialBytes)
+		} else {
+			s.meter.AddTraffic(activeClient.ID, initialBytes)
+		}
 	}
 
 	s.activeRelays.Add(1)
